@@ -1,0 +1,98 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openjdk-21-jdk-headless \
+    curl \
+    unzip \
+    ca-certificates \
+    xvfb \
+    x11vnc \
+    novnc \
+    websockify \
+    fluxbox \
+    socat \
+    libpulse0 \
+    libgl1 \
+    libglx-mesa0 \
+    libegl1 \
+    libvulkan1 \
+    libnss3 \
+    libxcomposite1 \
+    libxcursor1 \
+    libxi6 \
+    libxtst6 \
+    libxdamage1 \
+    libxrandr2 \
+    libasound2t64 \
+    procps \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+ENV ANDROID_HOME=/opt/android-sdk
+ENV ANDROID_SDK_ROOT=/opt/android-sdk
+ENV PATH="${ANDROID_HOME}/emulator:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}"
+
+ARG CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
+
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" && \
+    curl -fsSL "${CMDLINE_TOOLS_URL}" -o /tmp/cmdline-tools.zip && \
+    unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools" && \
+    mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" && \
+    rm -f /tmp/cmdline-tools.zip
+
+RUN bash -lc 'set -euo pipefail; \
+    yes | sdkmanager --licenses >/dev/null || true; \
+    SDK_LIST=$(sdkmanager --list 2>/dev/null || true); \
+    SELECTED_IMG=""; \
+    for candidate in \
+        "system-images;android-37.2;google_apis_ps16k;x86_64" \
+        "system-images;android-37.0;google_apis_ps16k;x86_64" \
+        "system-images;android-37.0;google_apis;x86_64" \
+        "system-images;android-36;google_apis_ps16k;x86_64" \
+        "system-images;android-36;google_apis;x86_64"; do \
+        if printf "%s\n" "$SDK_LIST" | grep -Fq "$candidate"; then \
+            SELECTED_IMG="$candidate"; \
+            break; \
+        fi; \
+    done; \
+    if [ -z "$SELECTED_IMG" ]; then \
+        echo "No supported API 36/37 x86_64 system image found in sdkmanager --list" >&2; \
+        exit 1; \
+    fi; \
+    API_NUM=$(echo "$SELECTED_IMG" | sed -E "s/^system-images;android-([^;]+);.*/\1/"); \
+    echo "Installing platform-tools, emulator, platforms;android-${API_NUM}, and ${SELECTED_IMG}"; \
+    sdkmanager "platform-tools" "emulator" "platforms;android-${API_NUM}" "${SELECTED_IMG}"; \
+    echo "${SELECTED_IMG}" > "${ANDROID_HOME}/selected-system-image.txt"'
+
+ARG USER_UID=1000
+ARG USER_GID=1000
+
+RUN if getent passwd "${USER_UID}" >/dev/null; then \
+        EXISTING_USER=$(getent passwd "${USER_UID}" | cut -d: -f1); \
+        usermod -l emu -d /home/emu -m "${EXISTING_USER}"; \
+        EXISTING_GROUP=$(getent group "${USER_GID}" | cut -d: -f1 || true); \
+        if [ -n "${EXISTING_GROUP}" ] && [ "${EXISTING_GROUP}" != "emu" ]; then \
+            groupmod -n emu "${EXISTING_GROUP}"; \
+        fi; \
+    else \
+        if ! getent group "${USER_GID}" >/dev/null; then \
+            groupadd -g "${USER_GID}" emu; \
+        fi; \
+        useradd -m -u "${USER_UID}" -g "${USER_GID}" -s /bin/bash emu; \
+    fi && \
+    mkdir -p /home/emu/.android /home/emu/avd && \
+    chown -R "${USER_UID}:${USER_GID}" /home/emu && \
+    chmod -R a+rX "${ANDROID_HOME}"
+
+COPY emulator-entrypoint.sh /usr/local/bin/emulator-entrypoint.sh
+RUN chmod +x /usr/local/bin/emulator-entrypoint.sh
+
+USER emu
+ENV HOME=/home/emu
+ENV ANDROID_AVD_HOME=/home/emu/avd
+
+EXPOSE 6080 5557
+
+ENTRYPOINT ["/usr/local/bin/emulator-entrypoint.sh"]

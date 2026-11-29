@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${PROJECT_DIR}"
+
+USE_USB=0
+if [ "${1:-}" = "--usb" ]; then
+    USE_USB=1
+    shift
+fi
+
+CMD="${1:-help}"
+if [ $# -gt 0 ]; then
+    shift
+fi
+
+export USER_UID
+USER_UID="$(id -u)"
+export USER_GID
+USER_GID="$(id -g)"
+
+prepare_dirs() {
+    mkdir -p \
+        "${PROJECT_DIR}/.container-data/gradle" \
+        "${PROJECT_DIR}/.container-data/android" \
+        "${PROJECT_DIR}/.container-data/emulator-avd"
+}
+
+compose() {
+    local files=(-f "${PROJECT_DIR}/docker-compose.yml")
+    if [ "${USE_USB}" -eq 1 ]; then
+        files+=(-f "${PROJECT_DIR}/docker-compose.usb.yml")
+    fi
+    docker compose "${files[@]}" "$@"
+}
+
+ensure_dev_running() {
+    prepare_dirs
+    if [ "${USE_USB}" -eq 1 ]; then
+        compose up -d --force-recreate android-dev
+    else
+        compose up -d android-dev
+    fi
+}
+
+exec_dev() {
+    local flags=()
+    if [ ! -t 0 ]; then
+        flags+=(-T)
+    fi
+    if [ -n "${ANDROID_SERIAL:-}" ]; then
+        flags+=(-e "ANDROID_SERIAL=${ANDROID_SERIAL}")
+    fi
+    compose exec "${flags[@]}" android-dev "$@"
+}
+
+usage() {
+    cat <<'EOF'
+Usage: ./dev [--usb] <command> [args...]
+
+Setup & Lifecycle:
+  init              Build android-dev image and generate ./gradlew if missing
+  shell             Open an interactive bash shell inside android-dev
+  down              Stop all containers (preserves .container-data/)
+
+Build, Test & Lint (runs inside android-dev):
+  build             Build debug APK (arm64-v8a + x86_64)
+  release-arm64     Build release APK targeting Pixel 11 (arm64-v8a)
+  bundle            Build release Android App Bundle (.aab)
+  test              Run JVM unit tests & Robolectric Compose UI tests
+  lint              Run Android Lint checks
+  gradle <args...>  Run arbitrary ./gradlew command
+
+Emulator (x86_64 KVM, viewed in browser on :6080):
+  emu-up            Build/start emulator, connect ADB, print browser URL
+  emu-down          Stop emulator container (preserves AVD disk)
+
+Device & ADB:
+  adb <args...>     Run adb command inside android-dev
+  adb-pair <ip:port>    Pair a physical phone via Wireless Debugging
+  adb-connect <ip:port> Connect to a paired physical phone
+  install           Build/install debug APK and launch MainActivity
+  logcat            Stream app logs from active device
+EOF
+}
+
+case "${CMD}" in
+    init)
+        prepare_dirs
+        compose build android-dev
+        ensure_dev_running
+        if [ ! -f "${PROJECT_DIR}/gradlew" ]; then
+            exec_dev gradle wrapper --gradle-version 9.6.0
+        fi
+        echo "Initialized android-dev container and Gradle wrapper."
+        ;;
+    shell)
+        ensure_dev_running
+        exec_dev bash
+        ;;
+    gradle)
+        ensure_dev_running
+        exec_dev ./gradlew "$@"
+        ;;
+    build)
+        ensure_dev_running
+        exec_dev ./gradlew assembleDebug "$@"
+        ;;
+    release-arm64)
+        ensure_dev_running
+        exec_dev ./gradlew assembleRelease "$@"
+        ;;
+    bundle)
+        ensure_dev_running
+        exec_dev ./gradlew bundleRelease "$@"
+        ;;
+    test)
+        ensure_dev_running
+        exec_dev ./gradlew testDebugUnitTest "$@"
+        ;;
+    lint)
+        ensure_dev_running
+        exec_dev ./gradlew lintDebug "$@"
+        ;;
+    emu-up)
+        prepare_dirs
+        compose --profile emulator up -d --build android-emulator
+        ensure_dev_running
+        echo "Waiting for emulator ADB and boot completion..."
+        for _ in $(seq 1 90); do
+            exec_dev adb connect android-emulator:5557 >/dev/null 2>&1 || true
+            BOOT_STATE="$(exec_dev adb -s android-emulator:5557 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [ "${BOOT_STATE}" = "1" ]; then
+                echo "Emulator ready! Open in browser:"
+                echo "  http://localhost:6080/vnc.html?autoconnect=true&resize=scale"
+                exit 0
+            fi
+            sleep 2
+        done
+        echo "ERROR: Emulator did not finish booting in time. Check: docker compose --profile emulator logs android-emulator" >&2
+        exit 1
+        ;;
+    emu-down)
+        compose --profile emulator stop android-emulator
+        ;;
+    adb)
+        ensure_dev_running
+        exec_dev adb "$@"
+        ;;
+    adb-pair)
+        if [ $# -lt 1 ]; then
+            echo "Usage: ./dev adb-pair <ip:pair-port>" >&2
+            exit 1
+        fi
+        ensure_dev_running
+        exec_dev adb pair "$1"
+        ;;
+    adb-connect)
+        if [ $# -lt 1 ]; then
+            echo "Usage: ./dev adb-connect <ip:connect-port>" >&2
+            exit 1
+        fi
+        ensure_dev_running
+        exec_dev adb connect "$1"
+        ;;
+    install)
+        ensure_dev_running
+        exec_dev ./gradlew installDebug
+        if [ -n "${ANDROID_SERIAL:-}" ]; then
+            exec_dev adb -s "${ANDROID_SERIAL}" shell am start -n com.example.androidappbuild/.MainActivity
+        else
+            exec_dev adb shell am start -n com.example.androidappbuild/.MainActivity
+        fi
+        ;;
+    logcat)
+        ensure_dev_running
+        if [ -n "${ANDROID_SERIAL:-}" ]; then
+            exec_dev adb -s "${ANDROID_SERIAL}" logcat -s AndroidAppbuild:V AndroidRuntime:E
+        else
+            exec_dev adb logcat -s AndroidAppbuild:V AndroidRuntime:E
+        fi
+        ;;
+    down)
+        compose --profile emulator down
+        ;;
+    help|-h|--help)
+        usage
+        ;;
+    *)
+        echo "Unknown command: ${CMD}" >&2
+        usage
+        exit 1
+        ;;
+esac
