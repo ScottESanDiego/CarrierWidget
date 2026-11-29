@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.telephony.CarrierConfigManager
 import android.util.Log
 import android.util.TypedValue
@@ -37,6 +39,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         super.onDisabled(context)
         WidgetNetworkMonitor.unregister(context)
         WidgetRefreshScheduler.cancelPendingRefresh(context)
+        WidgetRefreshScheduler.cancelMaintenance(context)
         WidgetStateStore(context).clear()
     }
 
@@ -86,6 +89,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 WidgetNetworkMonitor.register(context)
                 WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+                WidgetRefreshScheduler.ensureMaintenanceScheduled(context)
             }
         }
     }
@@ -98,6 +102,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         force: Boolean = true,
     ) {
         val appContext = context.applicationContext ?: context
+        ensureMaintenanceForBoundWidgets(appContext)
         val pendingResult = goAsync()
         executor.execute {
             try {
@@ -121,6 +126,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
             "android.telephony.action.DEFAULT_DATA_SUBSCRIPTION_CHANGED"
         private const val NETWORK_ERROR_BACKOFF_MS = 5L * 60 * 1000L
 
+        private val mainHandler = Handler(Looper.getMainLooper())
         private val executor = Executors.newSingleThreadExecutor()
         private val inFlightKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
         private val networkErrorBackoffUntilMs = ConcurrentHashMap<String, Long>()
@@ -133,7 +139,24 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         ): Boolean = force || stateStore.hasMeaningfulChange(snapshot, settings)
 
         fun refreshAllWidgets(context: Context) {
+            ensureMaintenanceForBoundWidgets(context)
             refreshWidgets(context, force = true)
+        }
+
+        private fun ensureMaintenanceForBoundWidgets(context: Context) {
+            val appContext = context.applicationContext ?: context
+            val ensure = Runnable {
+                val provider = ComponentName(appContext, CarrierWidgetProvider::class.java)
+                if (AppWidgetManager.getInstance(appContext).getAppWidgetIds(provider).isNotEmpty()) {
+                    WidgetRefreshScheduler.ensureMaintenanceScheduled(appContext)
+                }
+            }
+            // Check on the same thread that handles cancellation when the last widget is removed.
+            if (Looper.myLooper() == mainHandler.looper) {
+                ensure.run()
+            } else {
+                mainHandler.post(ensure)
+            }
         }
 
         fun refreshWidgets(
@@ -143,14 +166,10 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         ) {
             val appContext = context.applicationContext ?: context
             val manager = AppWidgetManager.getInstance(appContext)
-            val ids = manager.getAppWidgetIds(ComponentName(appContext, CarrierWidgetProvider::class.java))
-            if (ids.isEmpty()) {
-                onComplete?.invoke()
-                return
-            }
-
             executor.execute {
                 try {
+                    val ids = manager.getAppWidgetIds(ComponentName(appContext, CarrierWidgetProvider::class.java))
+                    if (ids.isEmpty()) return@execute
                     performWidgetUpdate(
                         appContext = appContext,
                         appWidgetManager = manager,
@@ -181,8 +200,6 @@ class CarrierWidgetProvider : AppWidgetProvider() {
                 )
                 return
             }
-            stateStore.saveSnapshot(snapshot, settings)
-
             val logoCache = ProviderLogoCache(appContext)
             val logoCarrier = snapshot.iconCarrier(settings.useSimProviderForIcon)
 
@@ -196,6 +213,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
                 logoBitmap = immediate.bitmap,
                 optionsOverride = optionsOverride,
             )
+            stateStore.saveSnapshot(snapshot, settings)
             Log.d(
                 TAG,
                 "CarrierWidgetProvider: update applied carrier=${snapshot.carrier.displayName} " +

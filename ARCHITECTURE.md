@@ -73,10 +73,10 @@ AndroidAppbuild/
         │   │   │   └── RemoteCarrierLogoFetcher.kt         # 4-tier square-only Wikidata/iTunes/Commons HTTP waterfall
         │   │   ├── widget/
         │   │   │   ├── CarrierWidgetProvider.kt            # AppWidgetProvider, RemoteViews builder, async logo upgrade
-        │   │   │   ├── WidgetNetworkMonitor.kt             # In-process Wi-Fi/Cell INTERNET callbacks, RSSI filter, airplane receiver, PendingIntent fallback
+        │   │   │   ├── WidgetNetworkMonitor.kt             # Wi-Fi, cellular and default-network callbacks, airplane receiver, PendingIntent fallback
         │   │   │   ├── WidgetPreferences.kt                # Persistent SharedPreferences for widget icon settings (greyscale & SIM provider icon)
-        │   │   │   ├── WidgetRefreshScheduler.kt           # 3-8s coalesced JobScheduler debouncer (job 4201)
-        │   │   │   ├── WidgetRefreshJobService.kt          # JobService executing debounced non-forced widget refreshes
+        │   │   │   ├── WidgetRefreshScheduler.kt           # Debounced refresh (4201) and alternating maintenance jobs (4202/4203)
+        │   │   │   ├── WidgetRefreshJobService.kt          # Executes non-forced refreshes and schedules maintenance successors
         │   │   │   └── WidgetStateStore.kt                 # SharedPreferences length-prefixed state fingerprint diffing
         │   │   └── ui/
         │   │       ├── WidgetPreviewScreen.kt              # Compose preview UI, widget settings card, simulator chips, diagnostics, actions
@@ -188,9 +188,9 @@ If needsRemoteRefresh && hasCellularService && !isAirplaneMode:
 
 ---
 
-### 3.3 Zero-Polling Event-Driven Widget Refresh (`widget/`)
+### 3.3 Widget Refresh and Process Recovery (`widget/`)
 
-The widget never polls on a timer (`android:updatePeriodMillis="0"` in `carrier_widget_info.xml`).
+The launcher update timer is disabled (`android:updatePeriodMillis="0"`). Network events drive quick refreshes, and one-shot maintenance jobs recover missed changes while a widget is installed.
 
 ```text
 Connectivity / Telephony / OS Events
@@ -198,26 +198,28 @@ Connectivity / Telephony / OS Events
   │     APPWIDGET_UPDATE, ACTION_REFRESH_WIDGET (tap), ACTION_LOCALE_CHANGED, onAppWidgetOptionsChanged (resize)
   │       └──► CarrierWidgetProvider.updateAsync() -> performWidgetUpdate(force = true)
   │
-  └── Debounced (3-8s coalesced):
-        WidgetNetworkMonitor (in-process Wi-Fi/Cell NET_CAPABILITY_INTERNET NetworkCallbacks with Wi-Fi signature filter + dynamic AIRPLANE_MODE_CHANGED receiver)
-        PendingIntent fallback (ACTION_NETWORK_EVENT for inactive INTERNET transports across process death)
-        Manifest broadcasts (CARRIER_CONFIG_CHANGED, DEFAULT_DATA_SUBSCRIPTION_CHANGED, BOOT_COMPLETED, MY_PACKAGE_REPLACED)
-          └──► WidgetRefreshScheduler.scheduleDebouncedRefresh() [Job ID 4201, min=3s, max=8s]
-                 └──► WidgetRefreshJobService.onStartJob()
-                        ├── widgetCount == 0 ──► WidgetNetworkMonitor.unregister()
-                        └── widgetCount > 0  ──► CarrierWidgetProvider.refreshWidgets(force = false)
-                                                   └──► WidgetStateStore.hasMeaningfulChange(snapshot)
-                                                          ├── false ──► skip RemoteViews & logo work
-                                                          └── true  ──► saveSnapshot() -> render + async logo upgrade
+  └── Debounced (3s minimum delay, 8s requested deadline):
+        Wi-Fi, cellular, default-network and airplane-mode callbacks
+        PendingIntent network availability fallback and manifest broadcasts
+          └──► Job 4201
+
+One-shot maintenance (60s minimum delay, 120s requested deadline)
+  └──► Job 4202 or 4203 ──► schedule the other ID before refreshing
+
+Both paths ──► WidgetRefreshJobService ──► restore missing listeners and read current state
+  ├── Unchanged snapshot ──► skip RemoteViews and logo work
+  └── Changed snapshot ──► publish RemoteViews, save fingerprint, then check for a logo upgrade
 ```
 
 #### Key Implementation Details
 - **`WidgetNetworkMonitor`:**
   - Registers two **separate** persistent in-process `ConnectivityManager.NetworkCallback`s, both scoped with `NET_CAPABILITY_INTERNET` (preventing background IMS-only `MMTEL` cellular networks from triggering wakeup loops): Wi-Fi (`TRANSPORT_WIFI` with `FLAG_INCLUDE_LOCATION_INFO`) and Cellular (`TRANSPORT_CELLULAR`).
   - **In-process RSSI/bandwidth suppression:** Wi-Fi `onCapabilitiesChanged` computes a lightweight `wifiCapabilitiesSignature` (cleaned SSID, positive frequency, active/idle MLO links) and silently drops unchanged callbacks without logging or scheduling a job; Cellular only handles `onAvailable` and `onLost` (omitting `onCapabilitiesChanged`).
+  - The default-network callback detects a change to the network used by the app, including a switch from Wi-Fi to already-connected cellular data. It feeds the existing debounced refresh.
   - Registers a dynamic `BroadcastReceiver` (`Context.RECEIVER_NOT_EXPORTED`) for `Intent.ACTION_AIRPLANE_MODE_CHANGED`.
   - **Smart single-shot `PendingIntent` fallback:** Inspects `cm.activeNetwork` capabilities for `TRANSPORT_WIFI` (`REQUEST_CODE_WIFI = 4210`) and `TRANSPORT_CELLULAR` (`REQUEST_CODE_CELLULAR = 4211`) with `NET_CAPABILITY_INTERNET`. Arms a `PendingIntent` (`ACTION_NETWORK_EVENT`, also requiring `NET_CAPABILITY_INTERNET`) **only for transports that are currently inactive** during `onEnabled`/`onUpdate`/`BOOT_COMPLETED`/`MY_PACKAGE_REPLACED` or when a transport drops in `onLost` (never re-arming on routine `performWidgetUpdate` runs), and cancels any armed `PendingIntent` for active transports to prevent immediate re-fire loops.
-  - `onDisabled()` unregisters all callbacks/receivers/PendingIntents, cancels job `4201`, and clears `WidgetStateStore`.
+  - `onDisabled()` unregisters callbacks, receivers, and `PendingIntent`s, cancels all three job IDs, and clears `WidgetStateStore`.
+- **Maintenance jobs** use alternating IDs so the next check can be queued before the current refresh starts. Widget setup, boot, package replacement, and normal refreshes can restart a missing schedule. The job runs offline and leaves an unchanged snapshot alone. Android may defer it beyond the requested deadline during idle or when job quotas apply.
 - **`WidgetPreferences` & Long-press Widget Settings:**
   - `res/xml/carrier_widget_info.xml` declares `android:configure="com.example.androidappbuild.MainActivity"` and `android:widgetFeatures="reconfigurable|configuration_optional"`, and `AndroidManifest.xml` adds an `APPWIDGET_CONFIGURE` intent filter on `MainActivity` (which sets `RESULT_OK` with `EXTRA_APPWIDGET_ID` when launched from the launcher's long-press **Settings** action).
   - `WidgetPreferences` persists two toggles in `SharedPreferences("carrier_widget_prefs")`: **Greyscale Network Icon** (`isGrayscaleIcon`) and **Use SIM Provider for Icon** (`useSimProviderForIcon`). Toggling either immediately updates the preview and triggers `CarrierWidgetProvider.refreshAllWidgets()`.
@@ -294,7 +296,7 @@ Key log signatures to look for:
 - `WidgetNetworkMonitor: armed PendingIntent fallback for transport=<type>`
 - `WidgetNetworkMonitor: Wi-Fi onAvailable` / `onLost` / `Wi-Fi capabilities changed` / `Cellular onAvailable` / `onLost` / `airplane mode changed (enabled=...)`
 - `WidgetRefreshScheduler: scheduled debounced refresh job=4201 result=1`
-- `WidgetRefreshJobService: onStartJob widgetCount=...` / `jobFinished`
+- Maintenance scheduling and run logs for job IDs `4202` and `4203`. Check the logged schedule result and the time between job starts to diagnose deferral.
 - `CarrierWidgetProvider: update skipped (unchanged) carrier=...`
 - `CarrierWidgetProvider: update applied carrier=... hasCell=... airplane=... wifiConnected=... ssid=...`
 - `RemoteCarrierLogoFetcher: fetching logo for '...' (country=...)` → `hit tier=Wikidata|iTunes|Commons` / `NotFound` / `NetworkError` / `skipping fetch`
@@ -306,7 +308,7 @@ Run any of these via `./dev adb shell "<cmd>"` (prefix with `ANDROID_SERIAL=<ser
 # 1. Inspect bound AppWidget instances, sizes, and provider metadata
 ./dev adb shell "dumpsys appwidget | grep -A 25 androidappbuild"
 
-# 2. Check pending/recent debounced refresh job (Job ID 4201)
+# 2. Check pending and recent refresh jobs (4201, 4202, 4203)
 ./dev adb shell "dumpsys jobscheduler | grep -A 25 androidappbuild"
 
 # 3. Inspect active network capabilities & Wi-Fi 7 MLO links

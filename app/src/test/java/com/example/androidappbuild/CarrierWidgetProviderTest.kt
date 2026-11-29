@@ -428,6 +428,57 @@ class CarrierWidgetProviderTest {
     }
 
     @Test
+    fun `adding a widget and rebooting start one maintenance job and last removal cancels the chain`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val jobScheduler = context.getSystemService(JobScheduler::class.java)!!
+        val provider = CarrierWidgetProvider()
+        val firstJobId = WidgetRefreshScheduler.MAINTENANCE_JOB_ID
+        val alternateJobId = WidgetRefreshScheduler.MAINTENANCE_ALTERNATE_JOB_ID
+        jobScheduler.cancelAll()
+
+        provider.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertNull(jobScheduler.getPendingJob(firstJobId))
+
+        val shadowAppWidgetManager = Shadows.shadowOf(AppWidgetManager.getInstance(context))
+        shadowAppWidgetManager.createWidget(CarrierWidgetProvider::class.java, R.layout.widget_carrier_status)
+        assertNotNull(jobScheduler.getPendingJob(firstJobId))
+
+        jobScheduler.cancelAll()
+        provider.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertNotNull(jobScheduler.getPendingJob(firstJobId))
+        assertNull(jobScheduler.getPendingJob(alternateJobId))
+
+        assertTrue(WidgetRefreshScheduler.scheduleNextMaintenance(context, firstJobId))
+        assertNotNull(jobScheduler.getPendingJob(alternateJobId))
+        provider.onDisabled(context)
+        assertNull(jobScheduler.getPendingJob(firstJobId))
+        assertNull(jobScheduler.getPendingJob(alternateJobId))
+    }
+
+    @Test
+    fun `tap repairs missing maintenance only when a widget is bound`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val jobScheduler = context.getSystemService(JobScheduler::class.java)!!
+        val provider = CarrierWidgetProvider()
+        val refresh = Intent(CarrierWidgetProvider.ACTION_REFRESH)
+        jobScheduler.cancelAll()
+
+        provider.onDisabled(context)
+        provider.onReceive(context, refresh)
+        CarrierWidgetProvider.refreshAllWidgets(context)
+        assertFalse(jobScheduler.allPendingJobs.any { WidgetRefreshScheduler.isMaintenanceJob(it.id) })
+
+        val shadowAppWidgetManager = Shadows.shadowOf(AppWidgetManager.getInstance(context))
+        shadowAppWidgetManager.createWidget(CarrierWidgetProvider::class.java, R.layout.widget_carrier_status)
+        WidgetRefreshScheduler.cancelMaintenance(context)
+        provider.onReceive(context, refresh)
+        provider.onReceive(context, refresh)
+
+        val maintenanceJobs = jobScheduler.allPendingJobs.filter { WidgetRefreshScheduler.isMaintenanceJob(it.id) }
+        assertEquals(listOf(WidgetRefreshScheduler.MAINTENANCE_JOB_ID), maintenanceJobs.map { it.id })
+    }
+
+    @Test
     fun `widget preferences persist toggles and iconCarrier selects SIM or network carrier appropriately`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = WidgetPreferences(context)

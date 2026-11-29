@@ -34,6 +34,7 @@ object WidgetNetworkMonitor {
     private val lock = Any()
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var cellularCallback: ConnectivityManager.NetworkCallback? = null
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var airplaneModeReceiver: BroadcastReceiver? = null
     private var airplaneModeContext: Context? = null
 
@@ -73,6 +74,20 @@ object WidgetNetworkMonitor {
                     Log.d(TAG, "WidgetNetworkMonitor: registered in-process Cellular callback")
                 } catch (e: RuntimeException) {
                     Log.w(TAG, "WidgetNetworkMonitor: failed to register Cellular callback", e)
+                }
+            }
+
+            if (defaultNetworkCallback == null) {
+                try {
+                    val defaultWifi = cm.activeNetwork?.takeIf { network ->
+                        cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                    }
+                    val cb = createDefaultNetworkCallback(appContext, defaultWifi)
+                    cm.registerDefaultNetworkCallback(cb)
+                    defaultNetworkCallback = cb
+                    Log.d(TAG, "WidgetNetworkMonitor: registered default network callback")
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "WidgetNetworkMonitor: failed to register default network callback", e)
                 }
             }
 
@@ -129,6 +144,15 @@ object WidgetNetworkMonitor {
                     Log.w(TAG, "WidgetNetworkMonitor: failed to unregister Cellular callback", e)
                 }
                 cellularCallback = null
+            }
+
+            defaultNetworkCallback?.let { cb ->
+                try {
+                    cm?.unregisterNetworkCallback(cb)
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "WidgetNetworkMonitor: failed to unregister default network callback", e)
+                }
+                defaultNetworkCallback = null
             }
 
             airplaneModeReceiver?.let { receiver ->
@@ -309,6 +333,30 @@ object WidgetNetworkMonitor {
                     transportType = NetworkCapabilities.TRANSPORT_CELLULAR,
                     requestCode = REQUEST_CODE_CELLULAR,
                 )
+                WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
+            }
+        }
+
+    private fun createDefaultNetworkCallback(
+        appContext: Context,
+        initialDefaultWifi: Network?,
+    ): ConnectivityManager.NetworkCallback =
+        object : ConnectivityManager.NetworkCallback() {
+            private var defaultWifiNetwork = initialDefaultWifi
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                val wifiNetwork = network.takeIf { capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+                updateDefaultWifiNetwork(wifiNetwork)
+            }
+
+            override fun onLost(network: Network) {
+                updateDefaultWifiNetwork(null)
+            }
+
+            private fun updateDefaultWifiNetwork(network: Network?) {
+                if (defaultWifiNetwork == network) return
+                defaultWifiNetwork = network
+                Log.d(TAG, "WidgetNetworkMonitor: default Wi-Fi network changed")
                 WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
             }
         }

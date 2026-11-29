@@ -10,6 +10,7 @@ import com.example.androidappbuild.widget.WidgetNetworkMonitor
 import com.example.androidappbuild.widget.WidgetRefreshJobService
 import com.example.androidappbuild.widget.WidgetRefreshScheduler
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -68,6 +69,48 @@ class WidgetRefreshSchedulerTest {
 
         assertNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.REFRESH_JOB_ID))
         assertTrue(jobScheduler.allPendingJobs.none { it.id == WidgetRefreshScheduler.REFRESH_JOB_ID })
+    }
+
+    @Test
+    fun `maintenance uses a one-shot 60 to 120 second window independently of quick refresh`() {
+        assertTrue(WidgetRefreshScheduler.ensureMaintenanceScheduled(context))
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+
+        val maintenance = checkNotNull(jobScheduler.getPendingJob(4202))
+        val refresh = checkNotNull(jobScheduler.getPendingJob(4201))
+        assertEquals(ComponentName(context, WidgetRefreshJobService::class.java), maintenance.service)
+        assertFalse(maintenance.isPeriodic)
+        assertEquals(60_000L, maintenance.minLatencyMillis)
+        assertEquals(120_000L, maintenance.maxExecutionDelayMillis)
+        assertNull(maintenance.requiredNetwork)
+        assertEquals(3_000L, refresh.minLatencyMillis)
+        assertEquals(8_000L, refresh.maxExecutionDelayMillis)
+
+        WidgetRefreshScheduler.cancelPendingRefresh(context)
+        assertEquals(listOf(4202), jobScheduler.allPendingJobs.map { it.id })
+    }
+
+    @Test
+    fun `maintenance bootstrap and repeated successor scheduling keep the existing job`() {
+        assertTrue(WidgetRefreshScheduler.ensureMaintenanceScheduled(context))
+        assertTrue(WidgetRefreshScheduler.ensureMaintenanceScheduled(context))
+        assertEquals(listOf(4202), jobScheduler.allPendingJobs.map { it.id })
+
+        assertTrue(WidgetRefreshScheduler.scheduleNextMaintenance(context, 4202))
+        val successor = checkNotNull(jobScheduler.getPendingJob(4203))
+        assertEquals(60_000L, successor.minLatencyMillis)
+        assertEquals(120_000L, successor.maxExecutionDelayMillis)
+        assertFalse(successor.isPeriodic)
+        assertNull(successor.requiredNetwork)
+        assertEquals(setOf(4202, 4203), jobScheduler.allPendingJobs.map { it.id }.toSet())
+
+        // Removing the completed job leaves only its successor scheduled.
+        jobScheduler.cancel(4202)
+        assertTrue(WidgetRefreshScheduler.scheduleNextMaintenance(context, 4202))
+        assertTrue(WidgetRefreshScheduler.ensureMaintenanceScheduled(context))
+        assertEquals(listOf(4203), jobScheduler.allPendingJobs.map { it.id })
+        assertTrue(WidgetRefreshScheduler.scheduleNextMaintenance(context, 4203))
+        assertEquals(setOf(4202, 4203), jobScheduler.allPendingJobs.map { it.id }.toSet())
     }
 
     @Test
