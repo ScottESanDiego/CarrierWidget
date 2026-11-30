@@ -1,4 +1,4 @@
-# Carrier Widget — Containerized Modern Android App
+# CarrierWidget — Containerized Modern Android App
 
 Transparent Home Screen Widget app built inside Docker containers, targeting **`aarch64` (`arm64-v8a`) Pixel 11** (**`minSdk = 37`**, Android 17+) while building and testing on **`x86_64`**.
 

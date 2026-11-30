@@ -38,7 +38,7 @@ Carrier Widget provides two surfaces in a single Android APK:
 ## 2. Repository & Package Map
 
 ```text
-AndroidAppbuild/
+CarrierWidget/
 ├── dev                                 # Main CLI wrapper for Docker Compose, Gradle, ADB, and emulator
 ├── docker-compose.yml                  # Services: android-dev (build/test/adb) & android-emulator (KVM + noVNC)
 ├── docker-compose.usb.yml              # Optional --usb override (/dev/bus/usb + c 189:* rmw cgroup rule)

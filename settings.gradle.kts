@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AndroidAppbuild"
+rootProject.name = "CarrierWidget"
 include(":app")
