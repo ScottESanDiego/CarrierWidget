@@ -234,9 +234,10 @@ Both paths ──► WidgetRefreshJobService ──► restore missing listeners
 ### 3.4 Companion Preview UI (`MainActivity.kt`, `ui/`)
 
 - **Preview parity** uses the same overlay text sizes and Wi-Fi formatting as the home-screen widget. The `90dp` compact preview and `180dp` standard preview appear together when the available content width is at least `298dp`.
-- The **Preview Settings** card groups the wallpaper, MLO simulator, and carrier logo controls. At narrower widths it also lets you switch between the two preview sizes.
+- The **Preview Settings** card groups the **Dark Wallpaper** switch and its current Light or Dark setting, the MLO simulator, and carrier logo controls. At narrower widths it also lets you switch between the two preview sizes.
 - **Simulators & presets:**
   - `Live` (`selectedPreset = null`): Uses the real `NetworkInfoRepository` snapshot.
+  - Carrier presets and `Random` show 5G below the simulated carrier name. The **Use SIM Provider for Icon** setting can apply the real SIM logo to those previews while the selected carrier name and 5G stay visible.
   - `Random`: Picks a non-repeating carrier from `MainActivity.RANDOM_CARRIER_POOL` (32 worldwide carriers).
   - Fixed preset chips (`MainActivity.PRESETS`): `T-Mobile`, `NTT DOCOMO`, `Swisscom`, `Vodafone`, `Orange`, `Telstra`, `Acme Wireless`, `No Service`, `Airplane Mode`.
   - `Simulate MLO` switch (`testTag = "simulate_mlo_switch"`): Overlays a 3-link Wi-Fi 7 MLO connection (`5 GHz Ch 36 Active`, `6 GHz Ch 37 Active`, `2.4 GHz Ch 6 Idle`, SSID fallback `"HomeWiFi7"`).

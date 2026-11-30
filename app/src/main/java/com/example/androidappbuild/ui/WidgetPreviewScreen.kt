@@ -78,6 +78,12 @@ data class WidgetPreviewUiState(
     val statusMessage: String? = null,
 )
 
+internal fun NetworkSnapshot.forCarrierPreview(preset: CarrierIdentity?): NetworkSnapshot {
+    if (preset == null) return this
+    val networkType = if (preset.hasCellularService && !preset.isAirplaneMode) "5G" else null
+    return copy(carrier = preset.copy(mobileNetworkType = networkType))
+}
+
 /**
  * Companion setup & live preview screen demonstrating the transparent Carrier & Wi-Fi widget.
  */
@@ -413,13 +419,21 @@ private fun WidgetPreviews(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = if (darkWallpaper) "Dark Wallpaper" else "Light Wallpaper",
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text("Dark Wallpaper", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = if (darkWallpaper) "Dark" else "Light",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Switch(
                             checked = darkWallpaper,
                             onCheckedChange = { darkWallpaper = it },
+                            modifier = Modifier.testTag("dark_wallpaper_switch"),
                         )
                     }
 

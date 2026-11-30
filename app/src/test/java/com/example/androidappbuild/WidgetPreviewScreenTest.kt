@@ -26,8 +26,10 @@ import com.example.androidappbuild.network.WifiLinkState
 import com.example.androidappbuild.network.WifiStatus
 import com.example.androidappbuild.ui.WidgetPreviewScreen
 import com.example.androidappbuild.ui.WidgetPreviewUiState
+import com.example.androidappbuild.ui.forCarrierPreview
 import com.example.androidappbuild.ui.theme.AndroidAppbuildTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -127,6 +129,10 @@ class WidgetPreviewScreenTest {
         composeTestRule.onNode(hasText("Dark Wallpaper") and inPreviewSettings)
             .performScrollTo()
             .assertIsDisplayed()
+        composeTestRule.onNode(hasText("Dark") and inPreviewSettings).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dark_wallpaper_switch").performClick()
+        composeTestRule.onNode(hasText("Dark Wallpaper") and inPreviewSettings).assertIsDisplayed()
+        composeTestRule.onNode(hasText("Light") and inPreviewSettings).assertIsDisplayed()
         composeTestRule.onNode(hasTestTag("simulate_mlo_switch") and inPreviewSettings)
             .performScrollTo()
             .assertIsDisplayed()
@@ -370,13 +376,23 @@ class WidgetPreviewScreenTest {
         val carrier = CarrierIdentity("AT&T", "310", "410", false, "US")
         val simCarrier = CarrierIdentity("Google Fi", "310", "260", false, "US")
         val logoResult = ProviderLogoCache(context).getImmediate(carrier)
+        val live = NetworkSnapshot(
+            carrier = CarrierIdentity("T-Mobile", mobileNetworkType = "IWLAN"),
+            wifi = WifiStatus(connected = false),
+            simCarrier = simCarrier,
+        )
+        val preset = live.forCarrierPreview(carrier)
+        assertEquals("IWLAN", live.forCarrierPreview(null).carrier.mobileNetworkType)
+        assertEquals("5G", preset.carrier.mobileNetworkType)
+        assertEquals(carrier.displayName, preset.iconCarrier(useSimProvider = false).displayName)
+        assertEquals(simCarrier, preset.iconCarrier(useSimProvider = true))
+        assertEquals(preset.carrier, preset.copy(simCarrier = null).iconCarrier(useSimProvider = true))
+        val noService = live.forCarrierPreview(CarrierIdentity("No Service"))
+        assertNull(noService.carrier.mobileNetworkType)
+        assertEquals(noService.carrier, noService.iconCarrier(useSimProvider = true))
 
         val state = WidgetPreviewUiState(
-            snapshot = NetworkSnapshot(
-                carrier = carrier,
-                wifi = WifiStatus(connected = false),
-                simCarrier = simCarrier,
-            ),
+            snapshot = preset,
             logoBitmap = logoResult.bitmap,
             logoCacheKey = logoResult.cacheKey,
             logoFromCache = logoResult.fromCache,
@@ -384,6 +400,7 @@ class WidgetPreviewScreenTest {
             cacheExpiresAtMs = logoResult.expiresAtMs,
             isGrayscaleIcon = false,
             useSimProviderForIcon = false,
+            selectedPreset = carrier,
         )
 
         var grayscaleToggled: Boolean? = null
@@ -408,6 +425,7 @@ class WidgetPreviewScreenTest {
             }
         }
 
+        composeTestRule.onNodeWithTag("preview_mobile_network_type").assertTextEquals("5G")
         composeTestRule.onNodeWithText("Widget Settings")
             .performScrollTo()
             .assertIsDisplayed()

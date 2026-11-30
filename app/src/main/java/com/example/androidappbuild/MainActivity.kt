@@ -35,6 +35,7 @@ import com.example.androidappbuild.network.WifiLinkState
 import com.example.androidappbuild.network.WifiStatus
 import com.example.androidappbuild.ui.WidgetPreviewScreen
 import com.example.androidappbuild.ui.WidgetPreviewUiState
+import com.example.androidappbuild.ui.forCarrierPreview
 import com.example.androidappbuild.ui.theme.AndroidAppbuildTheme
 import com.example.androidappbuild.widget.CarrierWidgetProvider
 import com.example.androidappbuild.widget.WidgetPreferences
@@ -224,11 +225,7 @@ class MainActivity : ComponentActivity() {
         val useSimProvider = useSimProviderForIcon
         ioExecutor.execute {
             val liveSnapshot = repository.getNetworkSnapshotBlocking()
-            val baseSnapshot = if (preset != null) {
-                liveSnapshot.copy(carrier = preset)
-            } else {
-                liveSnapshot
-            }
+            val baseSnapshot = liveSnapshot.forCarrierPreview(preset)
             val displaySnapshot = if (mloSimulated) {
                 baseSnapshot.copy(
                     wifi = WifiStatus(
@@ -264,11 +261,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 baseSnapshot
             }
-            val logoCarrier = if (preset != null) {
-                displaySnapshot.carrier
-            } else {
-                displaySnapshot.iconCarrier(useSimProvider)
-            }
+            val logoCarrier = displaySnapshot.iconCarrier(useSimProvider)
             val immediate = logoCache.getImmediate(logoCarrier, grayscale = grayscale)
             val shouldFetchRemote = immediate.needsRemoteRefresh &&
                 logoCarrier.hasCellularService &&
@@ -311,7 +304,7 @@ class MainActivity : ComponentActivity() {
 
             if (shouldFetchRemote) {
                 remoteFetchExecutor.execute {
-                    fetchAndUpgradeLogo(logoCarrier, preset, grayscale, useSimProvider)
+                    fetchAndUpgradeLogo(logoCarrier, immediate.cacheKey, preset, grayscale, useSimProvider)
                 }
             }
         }
@@ -319,6 +312,7 @@ class MainActivity : ComponentActivity() {
 
     private fun fetchAndUpgradeLogo(
         logoCarrier: CarrierIdentity,
+        requestedCacheKey: String,
         preset: CarrierIdentity?,
         grayscale: Boolean,
         useSimProvider: Boolean,
@@ -337,6 +331,7 @@ class MainActivity : ComponentActivity() {
                         !isDestroyed &&
                         !isFinishing &&
                         selectedPreset == preset &&
+                        uiState?.logoCacheKey == requestedCacheKey &&
                         isGrayscaleIcon == grayscale &&
                         useSimProviderForIcon == useSimProvider
                     ) {
@@ -362,6 +357,7 @@ class MainActivity : ComponentActivity() {
                         !isDestroyed &&
                         !isFinishing &&
                         selectedPreset == preset &&
+                        uiState?.logoCacheKey == requestedCacheKey &&
                         isGrayscaleIcon == grayscale &&
                         useSimProviderForIcon == useSimProvider
                     ) {
@@ -383,6 +379,7 @@ class MainActivity : ComponentActivity() {
                         !isDestroyed &&
                         !isFinishing &&
                         selectedPreset == preset &&
+                        uiState?.logoCacheKey == requestedCacheKey &&
                         isGrayscaleIcon == grayscale &&
                         useSimProviderForIcon == useSimProvider
                     ) {
