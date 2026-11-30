@@ -5,6 +5,9 @@ import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -42,9 +45,10 @@ class WidgetPreviewScreenTest {
     val composeTestRule = createComposeRule()
 
     @Test
+    @Config(qualifiers = "w400dp-h800dp")
     fun displaysCarrierNameWifiChannelCacheDiagnosticsAndControls() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val carrier = CarrierIdentity("T-Mobile", "310", "260", false, "US")
+        val carrier = CarrierIdentity("T-Mobile", "310", "260", false, "US", mobileNetworkType = "IWLAN")
         val logoResult = ProviderLogoCache(context).getImmediate(carrier)
 
         val state = WidgetPreviewUiState(
@@ -93,7 +97,7 @@ class WidgetPreviewScreenTest {
             }
         }
 
-        composeTestRule.onNodeWithText("Square Transparent Widget Preview (2×2)")
+        composeTestRule.onNodeWithText("Square Transparent Widget Preview")
             .assertIsDisplayed()
 
         val previewSize = composeTestRule.onNodeWithTag("preview_widget_box")
@@ -103,15 +107,32 @@ class WidgetPreviewScreenTest {
             .fetchSemanticsNode()
             .size
         assertEquals(previewSize.width, previewSize.height)
+        composeTestRule.onNodeWithTag("preview_compact_widget_box")
+            .assertIsDisplayed()
+            .assertWidthIsEqualTo(90.dp)
+            .assertHeightIsEqualTo(90.dp)
+        composeTestRule.onNodeWithText("Preview size").assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("preview_carrier_name")
             .assertIsDisplayed()
             .assertTextEquals("T-Mobile")
+        composeTestRule.onNodeWithTag("preview_mobile_network_type")
+            .assertIsDisplayed()
+            .assertTextEquals("IWLAN")
         composeTestRule.onNodeWithTag("preview_wifi_info")
             .assertIsDisplayed()
             .assertTextEquals("HomeWiFi\n5 GHz: Ch 149")
 
-        val liveNode = composeTestRule.onNodeWithText("Live")
+        val inPreviewSettings = hasAnyAncestor(hasTestTag("preview_settings_card"))
+        composeTestRule.onNode(hasText("Dark Wallpaper") and inPreviewSettings)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNode(hasTestTag("simulate_mlo_switch") and inPreviewSettings)
+            .performScrollTo()
+            .assertIsDisplayed()
+        // Scroll the page to the chips before interacting with their horizontal scroller.
+        composeTestRule.onNodeWithText("Widget Settings").performScrollTo()
+        val liveNode = composeTestRule.onNode(hasText("Live") and inPreviewSettings)
             .performScrollTo()
             .assertIsDisplayed()
         val randomNode = composeTestRule.onNodeWithText("Random")
@@ -149,7 +170,8 @@ class WidgetPreviewScreenTest {
     }
 
     @Test
-    fun displaysMultiLinkMloOverlayDiagnosticsAndSimulateToggle() {
+    @Config(qualifiers = "w300dp-h800dp")
+    fun displaysMultiLinkMloOverlayAndAllowsSwitchingPreviewSizesOnNarrowScreens() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val carrier = CarrierIdentity("T-Mobile", "310", "260", false, "US")
         val logoResult = ProviderLogoCache(context).getImmediate(carrier)
@@ -225,6 +247,26 @@ class WidgetPreviewScreenTest {
             .performScrollTo()
             .performClick()
         assertEquals(true, toggledValue)
+
+        composeTestRule.onNodeWithTag("preview_compact_widget_box").assertDoesNotExist()
+        val inPreviewSettings = hasAnyAncestor(hasTestTag("preview_settings_card"))
+        composeTestRule.onNode(hasText("1×1") and inPreviewSettings)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.onNodeWithTag("preview_widget_box").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("preview_compact_widget_box")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertWidthIsEqualTo(90.dp)
+            .assertHeightIsEqualTo(90.dp)
+        composeTestRule.onNodeWithTag("preview_compact_wifi_info")
+            .assertTextEquals("HomeWiFi7\n5G: Ch 36\n6G: Ch 37\n2.4G: Ch 6 (idle)")
+        composeTestRule.onNode(hasText("2×2") and inPreviewSettings)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.onNodeWithTag("preview_widget_box")
+            .performScrollTo()
+            .assertWidthIsEqualTo(180.dp)
     }
 
     @Test

@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +42,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +54,7 @@ import com.example.androidappbuild.logo.LogoSource
 import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.network.NetworkSnapshot
 import com.example.androidappbuild.network.WifiLinkState
+import com.example.androidappbuild.widget.widgetOverlayTextSizes
 
 /**
  * Companion UI state backing the live transparent widget preview and permissions panel.
@@ -92,14 +97,6 @@ fun WidgetPreviewScreen(
     onRequestBackgroundLocation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var darkWallpaper by remember { mutableStateOf(true) }
-
-    val wallpaperBrush = if (darkWallpaper) {
-        Brush.linearGradient(listOf(Color(0xFF101828), Color(0xFF1E293B), Color(0xFF0F172A)))
-    } else {
-        Brush.linearGradient(listOf(Color(0xFF93C5FD), Color(0xFFDDD6FE), Color(0xFFFDE68A)))
-    }
-
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
         Column(
             modifier = Modifier
@@ -115,159 +112,13 @@ fun WidgetPreviewScreen(
                 fontWeight = FontWeight.Bold,
             )
 
-            // Live transparent widget preview over simulated launcher wallpaper
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Square Transparent Widget Preview (2×2)",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = if (darkWallpaper) "Dark Wallpaper" else "Light Wallpaper",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Switch(
-                            checked = darkWallpaper,
-                            onCheckedChange = { darkWallpaper = it },
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Simulate MLO",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Switch(
-                        checked = uiState.simulateMlo,
-                        onCheckedChange = onToggleSimulateMlo,
-                        modifier = Modifier.testTag("simulate_mlo_switch"),
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(wallpaperBrush),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(180.dp)
-                            .testTag("preview_widget_box")
-                            .background(Color.Transparent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            bitmap = uiState.logoBitmap.asImageBitmap(),
-                            contentDescription = "Translucent provider logo",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit,
-                        )
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                        ) {
-                            val showCarrierName = uiState.snapshot.carrier.hasCellularService &&
-                                !uiState.snapshot.carrier.isAirplaneMode
-                            if (showCarrierName) {
-                                Text(
-                                    text = uiState.snapshot.carrier.displayName,
-                                    modifier = Modifier.testTag("preview_carrier_name"),
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        lineHeight = 19.sp,
-                                        shadow = Shadow(
-                                            color = Color(0xDD000000),
-                                            offset = Offset(0f, 2f),
-                                            blurRadius = 6f,
-                                        ),
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            val wifiOverlay = uiState.snapshot.wifi.formatOverlayText(compact = false)
-                            if (wifiOverlay != null) {
-                                val isTriplePlusMlo = uiState.snapshot.wifi.displayMloLinks.size >= 3
-                                if (showCarrierName) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                }
-                                Text(
-                                    text = wifiOverlay,
-                                    modifier = Modifier.testTag("preview_wifi_info"),
-                                    color = Color(0xF0FFFFFF),
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = if (isTriplePlusMlo) 12.5.sp else 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        lineHeight = if (isTriplePlusMlo) 15.5.sp else 17.sp,
-                                        shadow = Shadow(
-                                            color = Color(0xDD000000),
-                                            offset = Offset(0f, 1.5f),
-                                            blurRadius = 5f,
-                                        ),
-                                    ),
-                                    maxLines = 5,
-                                    softWrap = true,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Provider simulator chips to test dynamic logo generation + caching
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Preview Carrier Logo",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = uiState.selectedPreset == null && !uiState.isRandomSelection,
-                        onClick = { onSelectPreset(null) },
-                        label = { Text("Live") },
-                    )
-                    FilterChip(
-                        selected = uiState.isRandomSelection,
-                        onClick = onPickRandomPreset,
-                        label = { Text("Random") },
-                    )
-                    presets.filterNotNull().forEach { preset ->
-                        FilterChip(
-                            selected = !uiState.isRandomSelection && uiState.selectedPreset == preset,
-                            onClick = { onSelectPreset(preset) },
-                            label = { Text(preset.displayName) },
-                        )
-                    }
-                }
-            }
+            WidgetPreviews(
+                uiState = uiState,
+                presets = presets,
+                onSelectPreset = onSelectPreset,
+                onPickRandomPreset = onPickRandomPreset,
+                onToggleSimulateMlo = onToggleSimulateMlo,
+            )
 
             // Widget icon settings (persisted and applied to home screen widget)
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -475,6 +326,266 @@ fun WidgetPreviewScreen(
 private const val MINUTE_MS = 60L * 1000L
 private const val HOUR_MS = 60L * MINUTE_MS
 private const val DAY_MS = 24L * HOUR_MS
+
+private val compactPreviewSize = 90.dp
+private val standardPreviewSize = 180.dp
+private val previewGap = 12.dp
+private val previewPadding = 8.dp
+
+@Composable
+private fun WidgetPreviews(
+    uiState: WidgetPreviewUiState,
+    presets: List<CarrierIdentity?>,
+    onSelectPreset: (CarrierIdentity?) -> Unit,
+    onPickRandomPreset: () -> Unit,
+    onToggleSimulateMlo: (Boolean) -> Unit,
+) {
+    var darkWallpaper by remember { mutableStateOf(true) }
+
+    val wallpaperBrush = if (darkWallpaper) {
+        Brush.linearGradient(listOf(Color(0xFF101828), Color(0xFF1E293B), Color(0xFF0F172A)))
+    } else {
+        Brush.linearGradient(listOf(Color(0xFF93C5FD), Color(0xFFDDD6FE), Color(0xFFFDE68A)))
+    }
+
+    var compactPreview by rememberSaveable { mutableStateOf(false) }
+    val labelColor = if (darkWallpaper) Color.White else Color(0xFF101828)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val showBothPreviews = maxWidth >= compactPreviewSize + standardPreviewSize + previewGap + previewPadding * 2
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Square Transparent Widget Preview",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(wallpaperBrush)
+                        .padding(horizontal = previewPadding),
+                    horizontalArrangement = Arrangement.spacedBy(previewGap, Alignment.CenterHorizontally),
+                    verticalAlignment = if (showBothPreviews) Alignment.Bottom else Alignment.CenterVertically,
+                ) {
+                    if (showBothPreviews || compactPreview) {
+                        WidgetPreviewTile(uiState.snapshot, uiState.logoBitmap, compact = true, labelColor = labelColor)
+                    }
+                    if (showBothPreviews || !compactPreview) {
+                        WidgetPreviewTile(uiState.snapshot, uiState.logoBitmap, compact = false, labelColor = labelColor)
+                    }
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth().testTag("preview_settings_card")) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Preview Settings",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+
+                    if (!showBothPreviews) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Preview size", style = MaterialTheme.typography.bodyLarge)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = compactPreview,
+                                    onClick = { compactPreview = true },
+                                    label = { Text("1×1") },
+                                )
+                                FilterChip(
+                                    selected = !compactPreview,
+                                    onClick = { compactPreview = false },
+                                    label = { Text("2×2") },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (darkWallpaper) "Dark Wallpaper" else "Light Wallpaper",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Switch(
+                            checked = darkWallpaper,
+                            onCheckedChange = { darkWallpaper = it },
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Simulate MLO",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Switch(
+                            checked = uiState.simulateMlo,
+                            onCheckedChange = onToggleSimulateMlo,
+                            modifier = Modifier.testTag("simulate_mlo_switch"),
+                        )
+                    }
+
+                    Text(
+                        text = "Preview Carrier Logo",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = uiState.selectedPreset == null && !uiState.isRandomSelection,
+                            onClick = { onSelectPreset(null) },
+                            label = { Text("Live") },
+                        )
+                        FilterChip(
+                            selected = uiState.isRandomSelection,
+                            onClick = onPickRandomPreset,
+                            label = { Text("Random") },
+                        )
+                        presets.filterNotNull().forEach { preset ->
+                            FilterChip(
+                                selected = !uiState.isRandomSelection && uiState.selectedPreset == preset,
+                                onClick = { onSelectPreset(preset) },
+                                label = { Text(preset.displayName) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WidgetPreviewTile(
+    snapshot: NetworkSnapshot,
+    logoBitmap: Bitmap,
+    compact: Boolean,
+    labelColor: Color,
+) {
+    val tagPrefix = if (compact) "preview_compact" else "preview"
+    Column(
+        modifier = Modifier.padding(bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(if (compact) compactPreviewSize else standardPreviewSize)
+                .testTag("${tagPrefix}_widget_box")
+                .background(Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = logoBitmap.asImageBitmap(),
+                contentDescription = "Translucent provider logo",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+            )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            ) {
+                val wifi = snapshot.wifi
+                val (nameSizeSp, detailSizeSp) = widgetOverlayTextSizes(compact, wifi.displayMloLinks.size)
+                val nameTextSize = nameSizeSp.sp
+                val showCarrierName = snapshot.carrier.hasCellularService &&
+                    !snapshot.carrier.isAirplaneMode
+                val networkDetailStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = detailSizeSp.sp,
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = (detailSizeSp + 3f).sp,
+                    shadow = Shadow(
+                        color = Color(0xDD000000),
+                        offset = Offset(0f, 1.5f),
+                        blurRadius = 5f,
+                    ),
+                )
+                if (showCarrierName) {
+                    Text(
+                        text = snapshot.carrier.displayName,
+                        modifier = Modifier.testTag("${tagPrefix}_carrier_name"),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = nameTextSize,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = (nameSizeSp + 3f).sp,
+                            shadow = Shadow(
+                                color = Color(0xDD000000),
+                                offset = Offset(0f, 2f),
+                                blurRadius = 6f,
+                            ),
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                    snapshot.carrier.mobileNetworkType?.let { networkType ->
+                        Text(
+                            text = networkType,
+                            modifier = Modifier.testTag("${tagPrefix}_mobile_network_type"),
+                            color = Color(0xF0FFFFFF),
+                            style = networkDetailStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                val wifiOverlay = wifi.formatOverlayText(compact = compact)
+                if (wifiOverlay != null) {
+                    if (showCarrierName) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    Text(
+                        text = buildAnnotatedString {
+                            append(wifiOverlay)
+                            val ssid = wifi.ssid
+                            if (!ssid.isNullOrEmpty()) {
+                                addStyle(
+                                    SpanStyle(fontSize = nameTextSize, fontWeight = FontWeight.Bold),
+                                    start = 0,
+                                    end = ssid.length,
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("${tagPrefix}_wifi_info"),
+                        color = Color(0xF0FFFFFF),
+                        style = networkDetailStyle,
+                        maxLines = 5,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        Text(
+            text = if (compact) "1×1" else "2×2",
+            style = MaterialTheme.typography.labelMedium,
+            color = labelColor,
+        )
+    }
+}
 
 private fun formatCarrierStatus(carrier: CarrierIdentity): String {
     if (carrier.isAirplaneMode) return "Airplane Mode"

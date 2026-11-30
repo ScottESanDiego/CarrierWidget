@@ -6,8 +6,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.View
 import android.widget.FrameLayout
@@ -39,6 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Verifies [CarrierWidgetProvider] RemoteViews inflation: transparent root, translucent logo,
@@ -49,9 +54,10 @@ import org.robolectric.annotation.Config
 class CarrierWidgetProviderTest {
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun `widget displays transparent background, provider name above multi-line Wi-Fi overlay when connected`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val carrier = CarrierIdentity("T-Mobile", "310", "260", false, "US")
+        val carrier = CarrierIdentity("T-Mobile", "310", "260", false, "US", mobileNetworkType = "5G")
         val logo = ProviderLogoCache(context).getImmediate(carrier).bitmap
         val snapshot = NetworkSnapshot(
             carrier = carrier,
@@ -98,14 +104,19 @@ class CarrierWidgetProviderTest {
             context.resources.displayMetrics,
         )
         assertEquals(expectedWifiPx, wifiText.textSize, 0.01f)
+        assertMatchingNameStyle(carrierText, wifiText, "MyHomeWiFi")
 
-        assertTrue(
-            "Carrier name should be ordered above Wi-Fi info inside vertical overlay",
-            overlay.indexOfChild(carrierText) < overlay.indexOfChild(wifiText),
-        )
+        val mobileType = inflated.findViewById<TextView>(R.id.widget_mobile_network_type)
+        assertEquals(View.VISIBLE, mobileType.visibility)
+        assertEquals("5G", mobileType.text.toString())
+        assertEquals(expectedWifiPx, mobileType.textSize, 0.01f)
+        assertEquals(Typeface.NORMAL, mobileType.typeface.style)
+        assertTrue(overlay.indexOfChild(carrierText) < overlay.indexOfChild(mobileType))
+        assertTrue(overlay.indexOfChild(mobileType) < overlay.indexOfChild(wifiText))
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun `widget scales carrier and Wi-Fi overlay text down in compact 1x1 mode`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val carrier = CarrierIdentity("T-Mobile", "310", "260", false, "US")
@@ -132,16 +143,18 @@ class CarrierWidgetProviderTest {
 
         val expectedCompactCarrierPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
-            12f,
+            13f,
             context.resources.displayMetrics,
         )
         val expectedCompactWifiPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
-            10f,
+            11f,
             context.resources.displayMetrics,
         )
         assertEquals(expectedCompactCarrierPx, carrierText.textSize, 0.01f)
         assertEquals(expectedCompactWifiPx, wifiText.textSize, 0.01f)
+        assertMatchingNameStyle(carrierText, wifiText, "MyHomeWiFi")
+        assertEquals(View.GONE, inflated.findViewById<TextView>(R.id.widget_mobile_network_type).visibility)
     }
 
     @Test
@@ -288,14 +301,15 @@ class CarrierWidgetProviderTest {
         )
         val expectedCompactWifiPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
-            10f,
+            11f,
             context.resources.displayMetrics,
         )
         assertEquals(expectedCompactWifiPx, wifiText.textSize, 0.01f)
     }
 
     @Test
-    fun `widget scales 3-link Wi-Fi 7 MLO text to 12_5sp in 2x2 and 9sp in 1x1 mode`() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `widget scales 3-link Wi-Fi 7 MLO details while matching the SSID to the carrier name`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val carrier = CarrierIdentity("T-Mobile", "310", "260", false, "US")
         val logo = ProviderLogoCache(context).getImmediate(carrier).bitmap
@@ -323,6 +337,9 @@ class CarrierWidgetProviderTest {
             context.resources.displayMetrics,
         )
         assertEquals(expectedStandardPx, standardWifiText.textSize, 0.01f)
+        assertMatchingNameStyle(
+            standardInflated.findViewById(R.id.widget_carrier_name), standardWifiText, "HomeWiFi7",
+        )
 
         val compactOptions = Bundle().apply {
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 56)
@@ -333,10 +350,27 @@ class CarrierWidgetProviderTest {
         val compactWifiText = compactInflated.findViewById<TextView>(R.id.widget_wifi_info)
         val expectedCompactPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
-            9f,
+            10f,
             context.resources.displayMetrics,
         )
         assertEquals(expectedCompactPx, compactWifiText.textSize, 0.01f)
+        assertMatchingNameStyle(
+            compactInflated.findViewById(R.id.widget_carrier_name), compactWifiText, "HomeWiFi7",
+        )
+    }
+
+    private fun assertMatchingNameStyle(carrier: TextView, wifi: TextView, ssid: String) {
+        assertEquals(Typeface.BOLD, carrier.typeface.style)
+        assertEquals(Typeface.NORMAL, wifi.typeface.style)
+        val text = wifi.text as Spanned
+        val bold = text.getSpans(0, text.length, StyleSpan::class.java).single()
+        val size = text.getSpans(0, text.length, RelativeSizeSpan::class.java).single()
+        assertEquals(Typeface.BOLD, bold.style)
+        for (span in listOf(bold, size)) {
+            assertEquals(0, text.getSpanStart(span))
+            assertEquals(ssid.length, text.getSpanEnd(span))
+        }
+        assertEquals(carrier.textSize, wifi.textSize * size.sizeChange, 0.01f)
     }
 
     @Test

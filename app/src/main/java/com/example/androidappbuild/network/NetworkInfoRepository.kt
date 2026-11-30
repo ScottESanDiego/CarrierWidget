@@ -106,6 +106,7 @@ class NetworkInfoRepository(private val context: Context) {
             countryIso = countryIso,
             hasCellularService = true,
             isAirplaneMode = false,
+            mobileNetworkType = readMobileNetworkType(pinnedTm ?: tm),
         )
     }
 
@@ -155,6 +156,15 @@ class NetworkInfoRepository(private val context: Context) {
 
     fun getCarrierName(): String = getCarrierIdentity().displayName
 
+    private fun readMobileNetworkType(manager: TelephonyManager): String? =
+        try {
+            mobileNetworkTypeLabel(manager.dataNetworkType)
+        } catch (_: SecurityException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
+
     private fun resolvePinnedTelephonyManager(tm: TelephonyManager): TelephonyManager? =
         try {
             val dataSubId = SubscriptionManager.getDefaultDataSubscriptionId()
@@ -187,6 +197,8 @@ class NetworkInfoRepository(private val context: Context) {
         try {
             manager.serviceState
         } catch (_: SecurityException) {
+            null
+        } catch (_: UnsupportedOperationException) {
             null
         }
 

@@ -1,6 +1,7 @@
 package com.example.androidappbuild
 
 import android.content.Context
+import android.telephony.TelephonyManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.androidappbuild.network.CarrierIdentity
@@ -9,9 +10,12 @@ import com.example.androidappbuild.network.WifiChannelInfo
 import com.example.androidappbuild.network.WifiLinkInfo
 import com.example.androidappbuild.network.WifiLinkState
 import com.example.androidappbuild.network.WifiStatus
+import com.example.androidappbuild.network.mobileNetworkTypeLabel
 import com.example.androidappbuild.widget.WidgetStateStore
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -34,6 +38,33 @@ class WidgetStateStoreTest {
     @Test
     fun `initial state reports meaningful change and saving suppresses duplicate`() {
         val snapshot = baseSnapshot()
+
+        assertTrue(store.hasMeaningfulChange(snapshot))
+        store.saveSnapshot(snapshot)
+        assertFalse(store.hasMeaningfulChange(snapshot))
+    }
+
+    @Test
+    fun `mobile data technology changes refresh the same carrier`() {
+        val snapshot = baseSnapshot()
+        val lte = mobileNetworkTypeLabel(TelephonyManager.NETWORK_TYPE_LTE)
+        val fiveG = mobileNetworkTypeLabel(TelephonyManager.NETWORK_TYPE_NR)
+        assertEquals("LTE", lte)
+        assertEquals("5G", fiveG)
+        assertEquals("IWLAN", mobileNetworkTypeLabel(TelephonyManager.NETWORK_TYPE_IWLAN))
+        assertNull(mobileNetworkTypeLabel(TelephonyManager.NETWORK_TYPE_UNKNOWN))
+        store.saveSnapshot(snapshot.copy(carrier = snapshot.carrier.copy(mobileNetworkType = lte)))
+
+        assertTrue(store.hasMeaningfulChange(snapshot.copy(carrier = snapshot.carrier.copy(mobileNetworkType = fiveG))))
+    }
+
+    @Test
+    fun `an older rendering fingerprint triggers one redraw even on the same network`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val snapshot = baseSnapshot()
+        val oldFingerprint = WidgetStateStore.fingerprint(snapshot).substringAfter('|')
+        context.getSharedPreferences(WidgetStateStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(WidgetStateStore.KEY_LAST_FINGERPRINT, oldFingerprint).apply()
 
         assertTrue(store.hasMeaningfulChange(snapshot))
         store.saveSnapshot(snapshot)

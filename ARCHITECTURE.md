@@ -9,7 +9,7 @@ This document is the onboarding and engineering reference for **Carrier Widget**
 ### What the App Does
 Carrier Widget provides two surfaces in a single Android APK:
 1. **Home Screen AppWidget (`CarrierWidgetProvider`)**: A transparent, resizable `1×1`–`2×2+` widget (`40dp × 40dp` minimum resize, `110dp × 110dp` default `2×2` footprint) that displays a translucent (`alpha = 72`, ~28% opacity) square carrier logo backdrop overlaid with plain-text physical cellular operator name and connected Wi-Fi SSID / band / channel (including Wi-Fi 7 Multi-Link Operation links).
-2. **Companion Preview & Setup App (`MainActivity` + `WidgetPreviewScreen`)**: A Jetpack Compose Material 3 screen showing a live `180dp × 180dp` transparent `2×2` widget preview over dark/light wallpaper gradients, carrier preset & random simulators (including `No Service` and `Airplane Mode`), a `Simulate MLO` toggle, live cache/network diagnostics, Fine + Background location permission prompts, and one-tap home screen widget pinning.
+2. **Companion Preview & Setup App (`MainActivity` + `WidgetPreviewScreen`)** shows live `1×1` and `2×2` widget previews over dark/light wallpaper gradients. It includes carrier presets, a `Simulate MLO` toggle, network and cache diagnostics, Fine and Background location permission prompts, and home-screen widget pinning.
 
 ### Target Platform & Toolchain
 | Setting | Value | Source |
@@ -134,8 +134,9 @@ AndroidAppbuild/
   - Single link → `"<SSID>\n<Band>: Ch <ch>"` (or `"Wi-Fi (grant location for SSID)"` if both SSID and channel are unavailable).
 - **Cellular visibility (`CarrierWidgetProvider.buildRemoteViews`):** When `!carrier.hasCellularService || carrier.isAirplaneMode`, `@id/widget_carrier_name` is set to `View.GONE` (only the translucent status backdrop is shown, plus Wi-Fi if connected — e.g., Wi-Fi while in Airplane Mode).
 - **Responsive typography (`buildRemoteViews`):** `isCompact = (minW in 1..89) || (minH in 1..89)`.
-  - Carrier name: `12sp` (compact) / `16sp` (normal).
-  - Wi-Fi info (up to `maxLines = 5`): `9sp` (compact, ≥3 MLO links) / `10sp` (compact) / `12.5sp` (normal, ≥3 MLO links) / `14sp` (normal).
+  - The carrier name and SSID use upright bold at `13sp` (compact) or `16sp` (normal).
+  - Mobile network type and Wi-Fi band and channel details use upright regular at `11sp` (compact) or `14sp` (normal), reduced to `10sp` or `12.5sp` when there are three or more MLO links. The Wi-Fi overlay has a five-line limit.
+  - `NetworkInfoRepository` reads the default data subscription’s radio technology with `TelephonyManager.dataNetworkType` and `READ_BASIC_PHONE_STATE`. A data connection callback requests a refresh on a technology change. Unknown types are hidden.
 
 ---
 
@@ -224,15 +225,16 @@ Both paths ──► WidgetRefreshJobService ──► restore missing listeners
   - `res/xml/carrier_widget_info.xml` declares `android:configure="com.example.androidappbuild.MainActivity"` and `android:widgetFeatures="reconfigurable|configuration_optional"`, and `AndroidManifest.xml` adds an `APPWIDGET_CONFIGURE` intent filter on `MainActivity` (which sets `RESULT_OK` with `EXTRA_APPWIDGET_ID` when launched from the launcher's long-press **Settings** action).
   - `WidgetPreferences` persists two toggles in `SharedPreferences("carrier_widget_prefs")`: **Greyscale Network Icon** (`isGrayscaleIcon`) and **Use SIM Provider for Icon** (`useSimProviderForIcon`). Toggling either immediately updates the preview and triggers `CarrierWidgetProvider.refreshAllWidgets()`.
 - **`WidgetStateStore`:**
-  - Persists `last_fingerprint` in `SharedPreferences("carrier_widget_state")`.
-  - Encodes 14 fields with length prefixes (`"${field.length}:$field"` joined by `"|"`) so delimiters inside SSIDs or carrier names cannot collide:
-    `displayName.trim()`, `mccMnc`, `isRoaming`, `hasCellularService`, `isAirplaneMode`, `simCarrier?.displayName`, `simCarrier?.mccMnc`, `settings.isGrayscaleIcon`, `settings.useSimProviderForIcon`, `wifi.connected`, `wifi.ssid`, `wifi.frequencyMhz`, `channelInfo`, and sorted `displayMloLinks` (excluding volatile `linkId`).
+  - Persists `last_fingerprint` in `SharedPreferences("carrier_widget_state")`. A rendering version prefix makes the widget redraw after a presentation change, even when the network snapshot is the same.
+  - Encodes 15 fields with length prefixes (`"${field.length}:$field"` joined by `"|"`) so delimiters inside SSIDs or carrier names cannot collide:
+    `displayName.trim()`, `mccMnc`, `isRoaming`, `hasCellularService`, `isAirplaneMode`, `mobileNetworkType`, `simCarrier?.displayName`, `simCarrier?.mccMnc`, `settings.isGrayscaleIcon`, `settings.useSimProviderForIcon`, `wifi.connected`, `wifi.ssid`, `wifi.frequencyMhz`, `channelInfo`, and sorted `displayMloLinks` (excluding volatile `linkId`).
 
 ---
 
 ### 3.4 Companion Preview UI (`MainActivity.kt`, `ui/`)
 
-- **Preview parity:** `WidgetPreviewScreen` renders a `180dp × 180dp` (`testTag = "preview_widget_box"`) transparent `2×2` preview over a toggleable Dark/Light gradient wallpaper, using the exact same `hasCellularService && !isAirplaneMode` carrier-label visibility rule, `WifiStatus.formatOverlayText(compact = false)`, and `12.5sp` / `14sp` MLO font-size scaling as `CarrierWidgetProvider`.
+- **Preview parity** uses the same overlay text sizes and Wi-Fi formatting as the home-screen widget. The `90dp` compact preview and `180dp` standard preview appear together when the available content width is at least `298dp`.
+- The **Preview Settings** card groups the wallpaper, MLO simulator, and carrier logo controls. At narrower widths it also lets you switch between the two preview sizes.
 - **Simulators & presets:**
   - `Live` (`selectedPreset = null`): Uses the real `NetworkInfoRepository` snapshot.
   - `Random`: Picks a non-repeating carrier from `MainActivity.RANDOM_CARRIER_POOL` (32 worldwide carriers).

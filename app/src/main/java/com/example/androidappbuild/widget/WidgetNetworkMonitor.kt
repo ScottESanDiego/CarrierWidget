@@ -13,6 +13,7 @@ import android.net.NetworkRequest
 import android.net.wifi.MloLink
 import android.net.wifi.WifiInfo
 import android.util.Log
+import com.example.androidappbuild.network.MobileNetworkTypeObserver
 import com.example.androidappbuild.network.WifiChannelMapper
 
 /**
@@ -32,6 +33,7 @@ object WidgetNetworkMonitor {
     )
 
     private val lock = Any()
+    private val mobileNetworkTypeObserver = MobileNetworkTypeObserver()
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var cellularCallback: ConnectivityManager.NetworkCallback? = null
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -47,6 +49,9 @@ object WidgetNetworkMonitor {
         val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
 
         synchronized(lock) {
+            mobileNetworkTypeObserver.register(appContext) {
+                WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
+            }
             if (wifiCallback == null) {
                 val cb = createWifiNetworkCallback(appContext)
                 val request = NetworkRequest.Builder()
@@ -127,6 +132,7 @@ object WidgetNetworkMonitor {
 
         synchronized(lock) {
             lastSeenWifiSignature = null
+            mobileNetworkTypeObserver.unregister()
 
             wifiCallback?.let { cb ->
                 try {

@@ -30,6 +30,7 @@ class WidgetStateStore(context: Context) {
     companion object {
         const val PREFS_NAME = "carrier_widget_state"
         const val KEY_LAST_FINGERPRINT = "last_fingerprint"
+        private const val RENDERING_VERSION = 4
 
         fun fingerprint(
             snapshot: NetworkSnapshot,
@@ -47,6 +48,7 @@ class WidgetStateStore(context: Context) {
                 carrier.isRoaming.toString(),
                 carrier.hasCellularService.toString(),
                 carrier.isAirplaneMode.toString(),
+                carrier.mobileNetworkType.orEmpty(),
                 snapshot.simCarrier?.displayName.orEmpty(),
                 snapshot.simCarrier?.mccMnc.orEmpty(),
                 settings.isGrayscaleIcon.toString(),
@@ -56,7 +58,7 @@ class WidgetStateStore(context: Context) {
                 (wifi.frequencyMhz ?: -1).toString(),
                 channelPart,
                 mloPart,
-            ).joinToString("|") { field ->
+            ).joinToString(separator = "|", prefix = "$RENDERING_VERSION|") { field ->
                 // Length-prefix fields so delimiters inside SSIDs or carrier names cannot collide.
                 "${field.length}:$field"
             }

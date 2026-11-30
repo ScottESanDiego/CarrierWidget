@@ -7,10 +7,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.telephony.CarrierConfigManager
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.Log
 import android.util.TypedValue
 import android.view.View
@@ -306,7 +311,8 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_carrier_status)
             views.setImageViewBitmap(R.id.widget_logo, logoBitmap)
-            if (snapshot.carrier.hasCellularService && !snapshot.carrier.isAirplaneMode) {
+            val showCarrier = snapshot.carrier.hasCellularService && !snapshot.carrier.isAirplaneMode
+            if (showCarrier) {
                 views.setViewVisibility(R.id.widget_carrier_name, View.VISIBLE)
                 views.setTextViewText(R.id.widget_carrier_name, snapshot.carrier.displayName)
             } else {
@@ -316,14 +322,8 @@ class CarrierWidgetProvider : AppWidgetProvider() {
             val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
             val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
             val isCompact = (minW in 1..89) || (minH in 1..89)
-            val mloLinkCount = snapshot.wifi.displayMloLinks.size
-            val carrierTextSizeSp = if (isCompact) 12f else 16f
-            val wifiTextSizeSp = when {
-                isCompact && mloLinkCount >= 3 -> 9f
-                isCompact -> 10f
-                mloLinkCount >= 3 -> 12.5f
-                else -> 14f
-            }
+            val (carrierTextSizeSp, detailTextSizeSp) =
+                widgetOverlayTextSizes(isCompact, snapshot.wifi.displayMloLinks.size)
             views.setTextViewTextSize(
                 R.id.widget_carrier_name,
                 TypedValue.COMPLEX_UNIT_SP,
@@ -332,13 +332,38 @@ class CarrierWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.widget_wifi_info,
                 TypedValue.COMPLEX_UNIT_SP,
-                wifiTextSizeSp,
+                detailTextSizeSp,
             )
+            val mobileNetworkType = snapshot.carrier.mobileNetworkType
+            if (showCarrier && mobileNetworkType != null) {
+                views.setTextViewText(R.id.widget_mobile_network_type, mobileNetworkType)
+                views.setTextViewTextSize(R.id.widget_mobile_network_type, TypedValue.COMPLEX_UNIT_SP, detailTextSizeSp)
+                views.setViewVisibility(R.id.widget_mobile_network_type, View.VISIBLE)
+            } else {
+                views.setViewVisibility(R.id.widget_mobile_network_type, View.GONE)
+            }
 
             val wifiText = snapshot.wifi.formatOverlayText(compact = isCompact)
             if (wifiText != null) {
+                val ssid = snapshot.wifi.ssid
+                val wifiOverlay = if (ssid.isNullOrEmpty()) {
+                    wifiText
+                } else {
+                    val metrics = context.resources.displayMetrics
+                    val carrierPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, carrierTextSizeSp, metrics)
+                    val wifiPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, detailTextSizeSp, metrics)
+                    SpannableString(wifiText).apply {
+                        setSpan(StyleSpan(Typeface.BOLD), 0, ssid.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(
+                            RelativeSizeSpan(carrierPx / wifiPx),
+                            0,
+                            ssid.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                    }
+                }
                 views.setViewVisibility(R.id.widget_wifi_info, View.VISIBLE)
-                views.setTextViewText(R.id.widget_wifi_info, wifiText)
+                views.setTextViewText(R.id.widget_wifi_info, wifiOverlay)
             } else {
                 views.setViewVisibility(R.id.widget_wifi_info, View.GONE)
             }

@@ -90,6 +90,7 @@ data class CarrierIdentity(
         displayName.isNotBlank() &&
         !displayName.equals("No Service", ignoreCase = true) &&
         !displayName.equals("Airplane Mode", ignoreCase = true),
+    val mobileNetworkType: String? = null,
 ) {
     val mccMnc: String?
         get() = if (!mcc.isNullOrBlank() && !mnc.isNullOrBlank()) "$mcc$mnc" else null

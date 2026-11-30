@@ -26,6 +26,7 @@ import com.example.androidappbuild.logo.LogoFetchResult
 import com.example.androidappbuild.logo.ProviderLogoCache
 import com.example.androidappbuild.logo.RemoteCarrierLogoFetcher
 import com.example.androidappbuild.network.CarrierIdentity
+import com.example.androidappbuild.network.MobileNetworkTypeObserver
 import com.example.androidappbuild.network.NetworkInfoRepository
 import com.example.androidappbuild.network.NetworkSnapshot
 import com.example.androidappbuild.network.WifiChannelInfo
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
     private var connectivityManager: ConnectivityManager? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var cellularNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private val mobileNetworkTypeObserver = MobileNetworkTypeObserver()
     private var airplaneModeReceiver: BroadcastReceiver? = null
 
     private var selectedPreset: CarrierIdentity? = null
@@ -185,6 +187,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         registerLiveNetworkListener()
+        mobileNetworkTypeObserver.register(this) { refreshState(statusNote = null) }
         registerAirplaneModeReceiver()
         refreshState(statusNote = null)
     }
@@ -192,6 +195,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         unregisterAirplaneModeReceiver()
         unregisterLiveNetworkListener()
+        mobileNetworkTypeObserver.unregister()
         super.onStop()
     }
 
