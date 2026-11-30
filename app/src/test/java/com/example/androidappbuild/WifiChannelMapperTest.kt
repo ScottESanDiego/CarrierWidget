@@ -1,7 +1,6 @@
 package com.example.androidappbuild
 
 import com.example.androidappbuild.network.CarrierIdentity
-import com.example.androidappbuild.network.NetworkInfoRepository
 import com.example.androidappbuild.network.NetworkSnapshot
 import com.example.androidappbuild.network.WifiChannelInfo
 import com.example.androidappbuild.network.WifiChannelMapper
@@ -299,17 +298,5 @@ class WifiChannelMapperTest {
         )
         assertFalse(nonMloCompactNoSsid.isMlo)
         assertEquals("Wi-Fi\n6G: Ch 1", nonMloCompactNoSsid.formatOverlayText(compact = true))
-    }
-
-    @Test
-    fun `resolves physical cell network operator names from PLMN`() {
-        assertEquals("T-Mobile", NetworkInfoRepository.resolveNetworkOperatorName("310260"))
-        assertEquals("Verizon", NetworkInfoRepository.resolveNetworkOperatorName("311480"))
-        assertEquals("AT&T", NetworkInfoRepository.resolveNetworkOperatorName("310410"))
-        assertEquals("Verizon", NetworkInfoRepository.resolveNetworkOperatorName("311275"))
-        assertEquals("Deutsche Telekom", NetworkInfoRepository.resolveNetworkOperatorName("26201"))
-        assertNull(NetworkInfoRepository.resolveNetworkOperatorName("999999"))
-        assertNull(NetworkInfoRepository.resolveNetworkOperatorName(null))
-        assertNull(NetworkInfoRepository.resolveNetworkOperatorName("   "))
     }
 }

@@ -33,10 +33,10 @@
             android:shadowDx="0"
             android:shadowDy="1.5"
             android:shadowRadius="5"
-            android:text="@string/widget_preview_carrier"
             android:textColor="#FFFFFFFF"
             android:textSize="16sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/widget_mobile_network_type"

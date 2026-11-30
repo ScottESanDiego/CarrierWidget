@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import com.example.androidappbuild.logo.LogoFetchResult
 import com.example.androidappbuild.logo.ProviderLogoCache
 import com.example.androidappbuild.logo.RemoteCarrierLogoFetcher
+import com.example.androidappbuild.network.CarrierDirectory
 import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.network.MobileNetworkTypeObserver
 import com.example.androidappbuild.network.NetworkInfoRepository
@@ -56,7 +57,7 @@ class MainActivity : ComponentActivity() {
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var cellularNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private val mobileNetworkTypeObserver = MobileNetworkTypeObserver()
-    private var airplaneModeReceiver: BroadcastReceiver? = null
+    private var statusReceiver: BroadcastReceiver? = null
 
     private var selectedPreset: CarrierIdentity? = null
     private var isRandomSelection: Boolean = false
@@ -102,7 +103,7 @@ class MainActivity : ComponentActivity() {
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
         // Seed immediate synchronous state so first Compose frame renders without flicker.
-        val initialCarrier = CarrierIdentity("T-Mobile", "310", "260", false, "US")
+        val initialCarrier = CarrierIdentity(displayName = "")
         val initialLogo = logoCache.getImmediate(initialCarrier, grayscale = isGrayscaleIcon)
         uiState = WidgetPreviewUiState(
             snapshot = NetworkSnapshot(initialCarrier, WifiStatus(connected = false)),
@@ -189,12 +190,12 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         registerLiveNetworkListener()
         mobileNetworkTypeObserver.register(this) { refreshState(statusNote = null) }
-        registerAirplaneModeReceiver()
+        registerStatusReceiver()
         refreshState(statusNote = null)
     }
 
     override fun onStop() {
-        unregisterAirplaneModeReceiver()
+        unregisterStatusReceiver()
         unregisterLiveNetworkListener()
         mobileNetworkTypeObserver.unregister()
         super.onStop()
@@ -474,8 +475,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun registerAirplaneModeReceiver() {
-        if (airplaneModeReceiver != null) return
+    private fun registerStatusReceiver() {
+        if (statusReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == Intent.ACTION_AIRPLANE_MODE_CHANGED) {
@@ -483,30 +484,34 @@ class MainActivity : ComponentActivity() {
                     Log.d(TAG, "MainActivity: airplane mode changed (enabled=$enabled)")
                     refreshState(statusNote = null)
                     WidgetRefreshScheduler.scheduleDebouncedRefresh(this@MainActivity)
+                } else if (intent.action == CarrierDirectory.ACTION_UPDATED) {
+                    refreshState(statusNote = null)
                 }
             }
         }
         try {
             registerReceiver(
                 receiver,
-                IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED),
+                IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED).apply {
+                    addAction(CarrierDirectory.ACTION_UPDATED)
+                },
                 Context.RECEIVER_NOT_EXPORTED,
             )
-            airplaneModeReceiver = receiver
+            statusReceiver = receiver
         } catch (e: RuntimeException) {
-            Log.w(TAG, "MainActivity: failed to register airplane mode receiver", e)
-            airplaneModeReceiver = null
+            Log.w(TAG, "MainActivity: failed to register status receiver", e)
+            statusReceiver = null
         }
     }
 
-    private fun unregisterAirplaneModeReceiver() {
-        val receiver = airplaneModeReceiver ?: return
+    private fun unregisterStatusReceiver() {
+        val receiver = statusReceiver ?: return
         try {
             unregisterReceiver(receiver)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "MainActivity: failed to unregister airplane mode receiver", e)
+            Log.w(TAG, "MainActivity: failed to unregister status receiver", e)
         } finally {
-            airplaneModeReceiver = null
+            statusReceiver = null
         }
     }
 

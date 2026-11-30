@@ -43,6 +43,7 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.example.androidappbuild.ACTION_REFRESH_WIDGET" />
                 <action android:name="com.example.androidappbuild.ACTION_NETWORK_EVENT" />
+                <action android:name="com.example.androidappbuild.CARRIER_DIRECTORY_UPDATED" />
                 <action android:name="android.telephony.action.CARRIER_CONFIG_CHANGED" />
                 <action android:name="android.telephony.action.DEFAULT_DATA_SUBSCRIPTION_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

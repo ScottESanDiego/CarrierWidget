@@ -454,7 +454,7 @@ class ProviderLogoCache(
     }
 
     private fun buildFullKey(baseKey: String, widthPx: Int, heightPx: Int, alpha: Int): String =
-        "${baseKey}_${widthPx}x${heightPx}_a${alpha}_v5"
+        "${baseKey}_${widthPx}x${heightPx}_a${alpha}_v6"
 
     private fun memoryKey(fullKey: String): String = "${cacheDir.absolutePath}::$fullKey"
 

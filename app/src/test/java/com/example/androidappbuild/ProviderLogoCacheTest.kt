@@ -8,7 +8,6 @@ import android.graphics.Paint
 import android.graphics.Rect
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.example.androidappbuild.logo.EmblemStyle
 import com.example.androidappbuild.logo.LogoSource
 import com.example.androidappbuild.logo.ProviderLogoCache
 import com.example.androidappbuild.logo.ProviderLogoCatalog
@@ -27,7 +26,7 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Tests dynamic brand resolution, translucent bitmap generation, MCC/MNC keying,
+ * Tests dynamic brand resolution, translucent bitmap generation, market keying,
  * TTL stale-while-revalidate semantics, and persistent disk LRU caching.
  */
 @RunWith(AndroidJUnit4::class)
@@ -48,11 +47,9 @@ class ProviderLogoCacheTest {
     fun `resolves known and arbitrary provider specs deterministically`() {
         val tmobile = ProviderLogoCatalog.resolveBrandSpec("T-Mobile")
         assertEquals("tmobile", tmobile.cacheKey)
-        assertEquals(EmblemStyle.TMOBILE_MARK, tmobile.style)
-
-        val verizon = ProviderLogoCatalog.resolveBrandSpec("Verizon Wireless")
-        assertEquals("verizon", verizon.cacheKey)
-        assertEquals(EmblemStyle.VERIZON_CHECK, verizon.style)
+        assertEquals("TM", tmobile.monogram)
+        assertEquals("mintmobile", ProviderLogoCatalog.resolveBrandSpec("Mint Mobile").cacheKey)
+        assertEquals("日本通信", ProviderLogoCatalog.resolveBrandSpec("日本通信").cacheKey)
 
         val custom1 = ProviderLogoCatalog.resolveBrandSpec("Acme Wireless")
         val custom2 = ProviderLogoCatalog.resolveBrandSpec("Acme Wireless")
@@ -77,7 +74,7 @@ class ProviderLogoCacheTest {
         assertEquals(Bitmap.Config.ARGB_8888, first.bitmap.config)
         assertEquals(360, first.bitmap.width)
         assertEquals(360, first.bitmap.height)
-        assertTrue(first.cacheKey.endsWith("_360x360_a72_v5"))
+        assertTrue(first.cacheKey.endsWith("_360x360_a72_v6"))
 
         // Corner pixels outside the centered emblem must remain completely transparent.
         assertEquals(0, Color.alpha(first.bitmap.getPixel(0, 0)))
@@ -109,9 +106,9 @@ class ProviderLogoCacheTest {
     }
 
     @Test
-    fun `mcc mnc keying distinguishes Telekom de 262-01 from T-Mobile US 310-260`() {
+    fun `logo key separates markets and shares a brand across network codes in the same market`() {
         val telekomDe = CarrierIdentity(
-            displayName = "Telekom.de",
+            displayName = "T-Mobile",
             mcc = "262",
             mnc = "01",
             countryIso = "de",
@@ -130,10 +127,31 @@ class ProviderLogoCacheTest {
         assertFalse(usResult.fromCache)
         assertNotEquals(deResult.cacheKey, usResult.cacheKey)
         assertNotEquals(deResult.diskFile, usResult.diskFile)
-        assertTrue(deResult.cacheKey.startsWith("mcc26201_"))
-        assertTrue(usResult.cacheKey.startsWith("mcc310260_"))
+        assertTrue(deResult.cacheKey.startsWith("mcc262_"))
+        assertTrue(usResult.cacheKey.startsWith("mcc310_"))
         assertTrue(cache.getImmediate(telekomDe).fromCache)
-        assertTrue(cache.getImmediate(tmobileUs).fromCache)
+        val otherNetwork = cache.getImmediate(tmobileUs.copy(mnc = "240"))
+        assertTrue(otherNetwork.fromCache)
+        assertEquals(usResult.cacheKey, otherNetwork.cacheKey)
+        assertFalse(bitmapsDiffer(usResult.bitmap, otherNetwork.bitmap))
+    }
+
+    @Test
+    fun `ignores artwork cached under the old per-network key`() {
+        val mint = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+        val poisoned = cache.storeRemoteLogo(CarrierIdentity("Mint Mobile"), mint, "https://example.com/mint.png")
+        val oldTmobileKey = File(poisoned.diskFile.parentFile, "mcc310240_tmobile_360x360_a72_v5.png")
+        poisoned.diskFile.copyTo(oldTmobileKey)
+
+        val tmobile = CarrierIdentity("T-Mobile", mcc = "310", mnc = "240")
+        val first = cache.getImmediate(tmobile)
+        val afterHandoff = cache.getImmediate(tmobile.copy(mnc = "260"))
+
+        assertEquals(LogoSource.PROCEDURAL, first.source)
+        assertFalse(first.fromCache)
+        assertEquals(first.cacheKey, afterHandoff.cacheKey)
+        assertFalse(bitmapsDiffer(first.bitmap, afterHandoff.bitmap))
+        assertTrue(bitmapsDiffer(first.bitmap, poisoned.bitmap))
     }
 
     @Test
@@ -153,7 +171,7 @@ class ProviderLogoCacheTest {
         assertEquals(remoteUrl, stored.sourceUrl)
         assertEquals(360, stored.bitmap.width)
         assertEquals(360, stored.bitmap.height)
-        assertTrue(stored.cacheKey.endsWith("_360x360_a72_v5"))
+        assertTrue(stored.cacheKey.endsWith("_360x360_a72_v6"))
         assertEquals(0, Color.alpha(stored.bitmap.getPixel(0, 0)))
         assertTrue(
             "Expected center of scaled opaque remote logo to become translucent (alpha in 1..80)",
@@ -188,7 +206,7 @@ class ProviderLogoCacheTest {
         val stored = cache.storeRemoteLogo(carrier, fullBleedOpaque, remoteUrl)
         assertEquals(360, stored.bitmap.width)
         assertEquals(360, stored.bitmap.height)
-        assertTrue(stored.cacheKey.endsWith("_360x360_a72_v5"))
+        assertTrue(stored.cacheKey.endsWith("_360x360_a72_v6"))
 
         // Corner of full-bleed 360x360 destRect is clipped out by the 22% squircle round-rect mask.
         assertEquals(0, Color.alpha(stored.bitmap.getPixel(0, 0)))

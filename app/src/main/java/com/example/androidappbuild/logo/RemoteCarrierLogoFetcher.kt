@@ -12,6 +12,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
 import kotlin.math.max
 import kotlin.math.min
 
@@ -121,11 +122,7 @@ class RemoteCarrierLogoFetcher(
             return LogoFetchResult.NotFound
         }
         val rawName = carrier.displayName.trim()
-        if (
-            rawName.isEmpty() ||
-            rawName.equals("No Service", ignoreCase = true) ||
-            rawName.equals("Android", ignoreCase = true)
-        ) {
+        if (rawName.isEmpty()) {
             return LogoFetchResult.NotFound
         }
 
@@ -284,7 +281,7 @@ class RemoteCarrierLogoFetcher(
             var score = 0
             if (sellerMatch) score += 60
             if (trackMatch) score += 30
-            if (isPrimaryAccountApp(trackName, rawName, sellerMatch)) score += 20
+            if (isPrimaryAccountApp(trackName, rawName)) score += 20
             if (primaryGenreName.equals("Utilities", ignoreCase = true)) score += 15
             val trackLower = trackName.lowercase()
             if (ITUNES_ANCILLARY_KEYWORDS.any { trackLower.contains(it) }) score -= 15
@@ -297,10 +294,8 @@ class RemoteCarrierLogoFetcher(
     private fun isPrimaryAccountApp(
         trackName: String,
         rawName: String,
-        sellerMatch: Boolean,
     ): Boolean {
-        if (trackName.equals(rawName, ignoreCase = true)) return true
-        if (sellerMatch && trackName.equals("T-Life", ignoreCase = true)) return true
+        if (ProviderLogoCatalog.normalizeKey(trackName) == ProviderLogoCatalog.normalizeKey(rawName)) return true
         val trimmed = trackName.trim()
         val lower = trimmed.lowercase()
         val prefixLen = when {
@@ -375,6 +370,10 @@ class RemoteCarrierLogoFetcher(
             val qid = item.optNonNullString("id").trim()
             if (qid.isEmpty()) continue
             val label = item.optNonNullString("label").trim()
+            val alias = item.optJSONObject("match")?.optNonNullString("text").orEmpty()
+            if (!matchesCarrierToken(label, carrierDisplayName, isFileTitle = false) &&
+                !matchesCarrierToken(alias, carrierDisplayName, isFileTitle = false)
+            ) continue
             val description = item.optNonNullString("description").trim()
             scoreCandidate(
                 qid = qid,
@@ -609,7 +608,7 @@ class RemoteCarrierLogoFetcher(
             for (i in 0 until searchArray.length()) {
                 val item = searchArray.optJSONObject(i) ?: continue
                 val title = item.optNonNullString("title").trim()
-                if (title.isNotEmpty()) {
+                if (title.isNotEmpty() && matchesCarrierToken(title, carrierName)) {
                     found.add(title)
                 }
             }
@@ -622,7 +621,6 @@ class RemoteCarrierLogoFetcher(
         val infoByTitle = fetchCommonsImageInfo(titles)
         val accepted = mutableListOf<ScoredImageCandidate>()
         for (title in titles) {
-            if (!matchesCarrierToken(title, carrierName)) continue
             val info = infoByTitle[normalizeCommonsTitle(title)] ?: continue
             val aspectRatio = computeAspectRatio(info.width, info.height) ?: continue
             if (aspectRatio > MAX_COMMONS_ICON_ASPECT_RATIO) continue
@@ -653,34 +651,27 @@ class RemoteCarrierLogoFetcher(
         } else {
             text
         }
-        val cleanTitle = normalizedBase
-            .lowercase()
-            .replace(NON_ALNUM_REGEX, "")
-        if (cleanTitle.isEmpty()) return false
+        val brand = nameWords(carrierName).joinToString("")
+        if (brand.isEmpty()) return false
+        val words = nameWords(normalizedBase).toList()
+        if (brand.length == 1) return words.singleOrNull() == brand
 
-        val fullToken = carrierName.lowercase().replace(NON_ALNUM_REGEX, "")
-        if (fullToken.length >= 2 && cleanTitle.contains(fullToken)) {
-            return true
+        // Assemble complete words to handle spellings such as T-Mobile and TMobile.
+        return words.indices.any { start ->
+            var offset = 0
+            for (index in start until words.size) {
+                val word = words[index]
+                if (!brand.startsWith(word, offset)) break
+                offset += word.length
+                if (offset == brand.length) return@any true
+            }
+            false
         }
-
-        val allTokens = carrierName.lowercase()
-            .split(NON_ALNUM_SPLIT_REGEX)
-            .filter { it.isNotEmpty() }
-        val brandTokens = allTokens.filter {
-            it.length >= 2 && it !in GENERIC_CARRIER_WORDS && it !in COUNTRY_TERMS.keys
-        }
-        if (brandTokens.size >= 2 && brandTokens.any { it.length == 2 }) {
-            return brandTokens.all { cleanTitle.contains(it) }
-        }
-
-        val words = allTokens.filter { it.length >= 3 }
-        val specificWords = words.filterNot { it in GENERIC_CARRIER_WORDS }
-        if (specificWords.isNotEmpty()) {
-            return specificWords.any { cleanTitle.contains(it) }
-        }
-        val longestWord = words.maxByOrNull { it.length }
-        return longestWord != null && fullToken.length < 3 && cleanTitle.contains(longestWord)
     }
+
+    private fun nameWords(value: String): Sequence<String> =
+        NAME_WORDS.findAll(Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase())
+            .map { it.value }
 
     private fun computeAspectRatio(width: Int, height: Int): Float? {
         if (width <= 0 || height <= 0) return null
@@ -839,22 +830,8 @@ class RemoteCarrierLogoFetcher(
             "logotype",
         )
 
-        private val GENERIC_CARRIER_WORDS = setOf(
-            "mobile",
-            "wireless",
-            "telecom",
-            "telecommunications",
-            "communications",
-            "network",
-            "cellular",
-            "group",
-            "corp",
-            "inc",
-        )
-
+        private val NAME_WORDS = Regex("[\\p{L}\\p{N}\\p{M}]+")
         private val COUNTRY_ISO_REGEX = Regex("^[a-zA-Z]{2}$")
-        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
-        private val NON_ALNUM_SPLIT_REGEX = Regex("[^a-z0-9]+")
         private val WHITESPACE_REGEX = Regex("\\s+")
 
         private val TELECOM_KEYWORDS = listOf(

@@ -1,6 +1,5 @@
 <resources>
     <string name="app_name">Carrier Widget</string>
     <string name="widget_description">Transparent carrier logo and Wi-Fi channel widget</string>
-    <string name="widget_preview_carrier">T-Mobile</string>
     <string name="widget_preview_wifi">HomeWiFi\nCh 36 · 5180 MHz (5 GHz)</string>
 </resources>

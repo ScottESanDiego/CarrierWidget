@@ -79,7 +79,11 @@ class NetworkInfoRepository(private val context: Context) {
             listOf(manager.networkOperatorName)
         }
 
-        val displayName = resolveNetworkOperatorName(mccMnc) ?: rawNetworkName
+        val countryIso = firstNonEmpty(managers) { manager ->
+            listOf(manager.networkCountryIso)
+        }?.uppercase()
+
+        val displayName = CarrierDirectory.nameFor(context, mccMnc, countryIso) ?: rawNetworkName
         if (displayName.isNullOrBlank()) {
             return CarrierIdentity(
                 displayName = "No Service",
@@ -93,10 +97,6 @@ class NetworkInfoRepository(private val context: Context) {
         } catch (_: SecurityException) {
             false
         }
-
-        val countryIso = firstNonEmpty(managers) { manager ->
-            listOf(manager.networkCountryIso)
-        }?.uppercase()
 
         return CarrierIdentity(
             displayName = displayName,
@@ -137,8 +137,11 @@ class NetworkInfoRepository(private val context: Context) {
             listOf(manager.simCountryIso)
         }?.uppercase()
 
-        val resolvedSimName = simName
-            ?: resolveNetworkOperatorName(simMccMnc?.let { "${it.first}${it.second}" })
+        val resolvedSimName = simName ?: CarrierDirectory.nameFor(
+            context,
+            simMccMnc?.let { "${it.first}${it.second}" },
+            simCountryIso,
+        )
         if (resolvedSimName.isNullOrBlank()) {
             return null
         }
@@ -365,75 +368,6 @@ class NetworkInfoRepository(private val context: Context) {
             } catch (_: IllegalArgumentException) {
                 // Already unregistered or registration failed.
             }
-        }
-    }
-
-    companion object {
-        private val PLMN_OPERATOR_NAMES: Map<String, String> = buildMap {
-            // T-Mobile US
-            listOf(
-                "310260", "310240", "310160", "310200", "310210", "310220", "310230",
-                "310250", "310270", "310310", "310490", "310660", "310800", "312250",
-            ).forEach { put(it, "T-Mobile") }
-
-            // AT&T US
-            listOf(
-                "310410", "310070", "310090", "310150", "310170",
-                "310560", "310680", "311180", "313100",
-            ).forEach { put(it, "AT&T") }
-
-            // Verizon US
-            put("311480", "Verizon")
-            put("310004", "Verizon")
-            put("310012", "Verizon")
-            (311270..311279).forEach { put(it.toString(), "Verizon") }
-            (311280..311289).forEach { put(it.toString(), "Verizon") }
-            (311481..311489).forEach { put(it.toString(), "Verizon") }
-
-            // UScellular
-            put("311580", "UScellular")
-            put("311220", "UScellular")
-
-            // Dish / Boost
-            put("313340", "Dish Wireless")
-
-            // International MNOs
-            put("23415", "Vodafone")
-            put("23410", "O2")
-            put("23430", "EE")
-            put("23420", "Three")
-            put("26201", "Deutsche Telekom")
-            put("26202", "Vodafone")
-            put("26203", "O2")
-            put("26207", "O2")
-            put("20801", "Orange")
-            put("20810", "SFR")
-            put("20820", "Bouygues Telecom")
-            put("22801", "Swisscom")
-            put("302720", "Rogers")
-            put("302610", "Bell")
-            put("302220", "Telus")
-            put("44010", "NTT DOCOMO")
-            put("44020", "SoftBank")
-            put("44050", "KDDI")
-            put("50501", "Telstra")
-            put("50502", "Optus")
-            put("52501", "Singtel")
-            put("45005", "SK Telecom")
-            put("21407", "Movistar")
-            put("22201", "TIM")
-            put("20408", "KPN")
-            put("24201", "Telenor")
-            put("24001", "Telia")
-        }
-
-        /**
-         * Resolves a physical cell network PLMN (MCC+MNC) to its underlying mobile network
-         * operator name so MVNO SIM overrides reflect the actual registered cellular network.
-         */
-        fun resolveNetworkOperatorName(mccMnc: String?): String? {
-            val normalized = mccMnc?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            return PLMN_OPERATOR_NAMES[normalized]
         }
     }
 }

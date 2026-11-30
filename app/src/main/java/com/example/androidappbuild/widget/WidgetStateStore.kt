@@ -30,7 +30,7 @@ class WidgetStateStore(context: Context) {
     companion object {
         const val PREFS_NAME = "carrier_widget_state"
         const val KEY_LAST_FINGERPRINT = "last_fingerprint"
-        private const val RENDERING_VERSION = 4
+        private const val RENDERING_VERSION = 5
 
         fun fingerprint(
             snapshot: NetworkSnapshot,

@@ -63,11 +63,13 @@ AndroidAppbuild/
         │   ├── java/com/example/androidappbuild/
         │   │   ├── MainActivity.kt                         # Companion activity, live listeners, presets, pinning
         │   │   ├── network/
+        │   │   │   ├── CarrierDirectory.kt                # Downloads and caches the worldwide AOSP carrier directory
+        │   │   │   ├── CarrierDirectoryParser.kt          # Extracts unambiguous, unconditional MCC/MNC entries
         │   │   │   ├── NetworkSnapshot.kt                  # CarrierIdentity, WifiStatus, WifiLinkInfo, NetworkSnapshot
         │   │   │   ├── WifiChannelMapper.kt                # 2.4/5/6 GHz freq<->channel, ScanResult bands, SSID cleanup
         │   │   │   └── NetworkInfoRepository.kt            # Physical PLMN resolution, ServiceState, WifiInfo & MLO extraction
         │   │   ├── logo/
-        │   │   │   ├── ProviderLogoCatalog.kt              # EmblemStyle, ProviderBrandSpec, brand rules & HSL fallback
+        │   │   │   ├── ProviderLogoCatalog.kt              # Generated emblems and market-scoped logo keys
         │   │   │   ├── ProviderLogoRenderer.kt             # Translucent 360x360 vector/status emblems & 22% squircle clip
         │   │   │   ├── ProviderLogoCache.kt                # L1 LruCache + L2 filesDir/provider_logos/ TTL/LRU cache
         │   │   │   └── RemoteCarrierLogoFetcher.kt         # 4-tier square-only Wikidata/iTunes/Commons HTTP waterfall
@@ -91,7 +93,8 @@ AndroidAppbuild/
         │       ├── drawable/ic_launcher_monochrome.xml     # Monochrome themed icon vector
         │       └── values/{strings.xml,themes.xml}         # App strings & Material NoActionBar base theme
         └── test/java/com/example/androidappbuild/
-            ├── WifiChannelMapperTest.kt                    # Pure JVM: channel math, SSID cleanup, PLMN lookup, overlay format
+            ├── CarrierDirectoryTest.kt                     # Directory parsing and display names
+            ├── WifiChannelMapperTest.kt                    # Pure JVM: channel math, SSID cleanup, overlay format
             ├── ProviderLogoCacheTest.kt                    # Robolectric (NATIVE): rendering, status icons, TTL/SWR, disk LRU
             ├── RemoteCarrierLogoFetcherTest.kt             # Robolectric (NATIVE): 4-tier waterfall, aspect-ratio gate, IO errors
             ├── CarrierWidgetProviderTest.kt                # Robolectric: RemoteViews sizing/visibility, broadcasts, JobScheduler
@@ -113,7 +116,8 @@ AndroidAppbuild/
 2. **Active data subscription:** Resolves `SubscriptionManager.getDefaultDataSubscriptionId()` and creates a subscription-pinned `TelephonyManager` (`tm.createForSubscriptionId(dataSubId)`), falling back gracefully to the base `TelephonyManager` on `SecurityException` / `UnsupportedOperationException`.
 3. **Out-of-service detection:** Reads `manager.serviceState`. If non-null and `state != ServiceState.STATE_IN_SERVICE`, returns `CarrierIdentity(displayName = "No Service", hasCellularService = false, isAirplaneMode = false)`.
 4. **Physical network operator (never `simOperator*`):** Reads `networkOperator` (5–6 digit PLMN MCC+MNC) and `networkOperatorName` (plus `isNetworkRoaming` and `networkCountryIso`). It intentionally **never** reads `simOperator` or `simOperatorName` so MVNO SIM overrides reflect the actual registered physical cellular network.
-5. **PLMN normalization:** `NetworkInfoRepository.resolveNetworkOperatorName(mccMnc)` looks up the PLMN in `PLMN_OPERATOR_NAMES` (US MNOs: T-Mobile, AT&T, Verizon, UScellular, Dish Wireless; plus 27 international MNOs across UK, DE, FR, CH, CA, JP, AU, SG, KR, ES, IT, NL, NO, SE), falling back to raw `networkOperatorName`. If still blank, returns `"No Service"` with `hasCellularService = false`.
+5. **PLMN lookup** uses the [latest directory on AOSP’s main branch](https://android.googlesource.com/platform/packages/providers/TelephonyProvider/+/refs/heads/main/assets/latest_carrier_id/carrier_list.textpb). `CarrierDirectory` downloads it in the background and uses entries that identify a network by MCC/MNC alone. It omits ambiguous codes and SIM-specific rules. When the directory has no current match, the app uses `networkOperatorName`. A blank result yields `"No Service"` with `hasCellularService = false`.
+6. **Directory freshness** comes from on-demand downloads through normal widget and live preview updates. The app checks after seven days, retries failed downloads after 15 minutes, and can use the last successful download for up to 14 days. A changed directory requests a new widget and live preview refresh. The HTTPS request downloads the full public directory without sending the device’s operator codes.
 
 #### Wi-Fi & Wi-Fi 7 MLO Extraction
 1. **Connection gate:** `isWifiConnected(cm)` checks `cm.activeNetwork` for `NetworkCapabilities.TRANSPORT_WIFI`. If false, returns `WifiStatus(connected = false)`.
@@ -159,14 +163,16 @@ If needsRemoteRefresh && hasCellularService && !isAirplaneMode:
 ```
 
 #### Discovery Waterfall Details (`RemoteCarrierLogoFetcher`)
-- **Pre-flight skip:** Immediately returns `LogoFetchResult.NotFound` when `carrier.isAirplaneMode || !carrier.hasCellularService` or `displayName` is blank / `"No Service"` / `"Android"`.
+- **Pre-flight skip** returns `LogoFetchResult.NotFound` for Airplane Mode, No Service, or a blank carrier name.
 - **HTTP transport (`UrlConnectionHttpFetcher`):** `HttpURLConnection`, `CONNECT_TIMEOUT_MS = 5_000`, `READ_TIMEOUT_MS = 8_000`, `MAX_REDIRECT_HOPS = 4`, `MAX_PAYLOAD_BYTES = 2 MB`, custom `User-Agent: CarrierWidgetAndroid/1.0 (https://github.com/local/carrier-widget)`.
-- **Tier 1 (Wikidata):** Searches `rawName`, then `"$rawName mobile"`, then `"$rawName telecom"` (`SEARCH_LIMIT = 8`), filters out non-telecom false positives (`NEGATIVE_WORD_REGEX` / `NEGATIVE_PHRASES`), boosts country matches (`COUNTRY_TERMS`), inspects top `3` QIDs (`MAX_CANDIDATE_ATTEMPTS = 3`), reads `P8972` (small logo) and `P154` (logo) claims (ignoring deprecated rank), queries Commons `imageinfo` (`iiurlwidth = 360`), and accepts `aspectRatio <= 1.45` (or unknown ratio if `P8972`).
-- **Tier 2 (iTunes Search API):** Queries `https://itunes.apple.com/search?term=<name>&entity=software&limit=8` with `&country=<iso>` first (falling back to global), matches carrier tokens in `sellerName`/`trackName`, boosts primary account apps (`My <carrier>`, `T-Life`) and `Utilities` genre, penalizes ancillary apps (`tv`, `kids`, `business`, `prepaid`, etc.), and downloads `artworkUrl512` (fallback `artworkUrl100`).
+- **Tier 1 (Wikidata)** searches the carrier name, then appends `mobile` and `telecom` on retries. It requires a brand match in the entity label or returned alias, filters out non-telecom results, and boosts country matches. For the top three entities it checks `P8972` and `P154` logos via Commons `imageinfo`, with an aspect ratio limit of `1.45`.
+- **Tier 2 (iTunes Search API)** searches the country storefront, then tries globally. It matches the carrier in `sellerName` or `trackName`, gives preference to primary account apps and utilities, and downloads `artworkUrl512` with `artworkUrl100` as a fallback.
 - **Tier 3 (Wikimedia Commons search):** Queries `list=search&srnamespace=6` with `"\"$carrierName\" (icon OR symbol OR logo)"` (`COMMONS_SEARCH_LIMIT = 5`), enforces carrier token match and `aspectRatio <= 1.35`.
 - **Tier 4 (Strict square gate):** Every downloaded image passes through `decodeSquareBitmap()`, which recycles and rejects any bitmap with `max(w, h) / min(w, h) > 1.45f`. Wide horizontal wordmarks are never stored.
+- **Brand matching** compares complete words after Unicode, case, and punctuation normalization. It accepts `T-Mobile`, `T Mobile`, and `TMobile` for the same brand. `Mint Mobile` and `mintmobile` fail for those requests.
 
 #### Rendering & Status Backdrops (`ProviderLogoCatalog` & `ProviderLogoRenderer`)
+- **Generated carrier emblems** derive their monogram, colors, and shape from the carrier name.
 - **Canvas defaults:** `360×360` ARGB_8888, uniform translucency `alpha = 72` (~28% opacity) via `Canvas.saveLayerAlpha(...)` so overlapping strokes never double-darken.
 - **Remote bitmap processing (`renderRemoteBitmap`):** Trims outer transparent (`alpha <= 12`) and opaque near-white borders (`trimWhitespaceBounds`) and scales the content to fill `100%` of `360×360` while preserving aspect ratio. If all four corners of the trimmed bounds are opaque (`alpha >= 245`, e.g., iTunes 512×512 app icons), clips with a `22%` rounded-rectangle squircle (`SQUIRCLE_CORNER_RATIO = 0.22f`).
 - **Greyscale rendering (`toGrayscale`):** Desaturates and lifts luminance (`[0..255]` → `[135..237]`) while preserving alpha and internal contrast so dark brand colors remain clearly legible on dark wallpapers.
@@ -180,7 +186,7 @@ If needsRemoteRefresh && hasCellularService && !isAirplaneMode:
 | :--- | :--- |
 | L1 Memory Cache | Process-wide `LruCache<String, MemoryEntry>(16)` |
 | L2 Disk Directory | `filesDir/provider_logos/` (`.png` + Java `Properties` `.meta`, atomic `.tmp` rename) |
-| Cache Key Format | `${baseKey}_${widthPx}x${heightPx}_a${alpha}_v5` (e.g. `mcc310260_tmobile_360x360_a72_v5`) |
+| Cache Key Format | `${baseKey}_${widthPx}x${heightPx}_a${alpha}_v6` (e.g. `mcc310_tmobile_360x360_a72_v6`). The base key uses the normalized brand and MCC, with ISO country as a fallback when the MCC is unavailable. |
 | Default Dimensions / Alpha | `360×360`, `alpha = 72` |
 | Remote Logo TTL (SWR) | `DEFAULT_REMOTE_TTL_MS = 30 days` |
 | Fallback / Not-Found TTL | `DEFAULT_FALLBACK_TTL_MS = 24 hours` |
@@ -345,10 +351,10 @@ Run any of these via `./dev adb shell "<cmd>"` (prefix with `ANDROID_SERIAL=<ser
 
 ## 6. Where to Add Features
 
-### Recipe A: Add a Physical PLMN (MCC+MNC) Mapping
-1. Add the 5–6 digit PLMN → operator display name entry to `PLMN_OPERATOR_NAMES` in `app/src/main/java/com/example/androidappbuild/network/NetworkInfoRepository.kt`.
-2. *(Optional)* Add a dedicated brand emblem/color rule in `ProviderLogoCatalog.resolveBrandSpec()` (`logo/ProviderLogoCatalog.kt`) and add the carrier to `MainActivity.RANDOM_CARRIER_POOL`.
-3. Add a resolution test in `app/src/test/java/com/example/androidappbuild/WifiChannelMapperTest.kt` and run `./dev test`.
+### Recipe A: Investigate a Physical PLMN (MCC+MNC) Lookup
+1. Check the active subscription’s registered MCC/MNC against the upstream AOSP carrier directory.
+2. Check whether the directory rule requires SIM attributes or names more than one carrier for that code. The widget uses Android’s reported network name in either case.
+3. For parser changes, add a fixture to `CarrierDirectoryTest.kt` and run `./dev test`.
 
 ### Recipe B: Add a New Widget Data Field
 1. Add the field to `CarrierIdentity`, `WifiStatus`, or `NetworkSnapshot` in `network/NetworkSnapshot.kt`.
@@ -359,7 +365,7 @@ Run any of these via `./dev adb shell "<cmd>"` (prefix with `ANDROID_SERIAL=<ser
 
 ### Recipe C: Change Logo Rendering or Cache Format
 1. Modify `logo/ProviderLogoRenderer.kt` (or default dimensions/alpha in `logo/ProviderLogoCache.kt`).
-2. **Bump the version suffix** (`_v5` → `_v6`) in `ProviderLogoCache.buildFullKey()` so previously cached PNGs on existing installs are automatically regenerated.
+2. **Bump the version suffix** in `ProviderLogoCache.buildFullKey()` so existing installs regenerate their cached PNGs.
 3. Update `ProviderLogoCacheTest.kt` and run `./dev test`.
 
 ### Recipe D: Add a New Companion Preview Toggle or Preset

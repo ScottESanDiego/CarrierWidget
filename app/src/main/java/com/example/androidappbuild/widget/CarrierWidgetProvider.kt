@@ -24,6 +24,7 @@ import com.example.androidappbuild.R
 import com.example.androidappbuild.logo.LogoFetchResult
 import com.example.androidappbuild.logo.ProviderLogoCache
 import com.example.androidappbuild.logo.RemoteCarrierLogoFetcher
+import com.example.androidappbuild.network.CarrierDirectory
 import com.example.androidappbuild.network.NetworkInfoRepository
 import com.example.androidappbuild.network.NetworkSnapshot
 import java.util.concurrent.ConcurrentHashMap
@@ -87,6 +88,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
                 updateAsync(context, manager, ids, force = true)
             }
             WidgetNetworkMonitor.ACTION_NETWORK_EVENT,
+            CarrierDirectory.ACTION_UPDATED,
             CarrierConfigManager.ACTION_CARRIER_CONFIG_CHANGED,
             ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED -> {
                 WidgetRefreshScheduler.scheduleDebouncedRefresh(context)

@@ -595,11 +595,11 @@ class RemoteCarrierLogoFetcherTest {
     }
 
     @Test
-    fun `falls back to iTunes 512x512 T-Life icon when Wikidata only has wide P154 wordmark`() {
+    fun `falls back to iTunes 512x512 carrier app icon when Wikidata only has wide P154 wordmark`() {
         val requestedUrls = mutableListOf<String>()
-        val tlifeBytes = encodeTestPng(width = 512, height = 512, color = 0xFFE20074.toInt())
+        val accountBytes = encodeTestPng(width = 512, height = 512, color = 0xFFE20074.toInt())
         val wordmarkThumbUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/360px-T-Mobile_wordmark.png"
-        val tlifeIconUrl = "https://is1-ssl.mzstatic.com/image/thumb/T-Life/512x512bb.jpg"
+        val accountIconUrl = "https://is1-ssl.mzstatic.com/image/thumb/CarrierAccount/512x512bb.jpg"
         val prepaidIconUrl = "https://is1-ssl.mzstatic.com/image/thumb/Prepaid/512x512bb.jpg"
         val unrelatedIconUrl = "https://is1-ssl.mzstatic.com/image/thumb/Unrelated/512x512bb.jpg"
 
@@ -680,16 +680,16 @@ class RemoteCarrierLogoFetcherTest {
                               "artworkUrl512": "$prepaidIconUrl"
                             },
                             {
-                              "trackName": "T-Life",
+                              "trackName": "T Mobile",
                               "sellerName": "T-Mobile USA, Inc.",
                               "primaryGenreName": "Utilities",
-                              "artworkUrl512": "$tlifeIconUrl"
+                              "artworkUrl512": "$accountIconUrl"
                             }
                           ]
                         }
                         """.trimIndent().toByteArray(Charsets.UTF_8)
 
-                    url == tlifeIconUrl -> tlifeBytes
+                    url == accountIconUrl -> accountBytes
                     else -> null
                 }
             },
@@ -698,13 +698,40 @@ class RemoteCarrierLogoFetcherTest {
         val result = fetcher.fetchLogo(CarrierIdentity(displayName = "T-Mobile", countryIso = "us"))
         assertTrue(result is LogoFetchResult.Success)
         val success = result as LogoFetchResult.Success
-        assertEquals(tlifeIconUrl, success.sourceUrl)
+        assertEquals(accountIconUrl, success.sourceUrl)
         assertEquals(512, success.bitmap.width)
         assertEquals(512, success.bitmap.height)
         assertFalse(requestedUrls.contains(wordmarkThumbUrl))
         assertFalse(requestedUrls.contains(prepaidIconUrl))
         assertFalse(requestedUrls.contains(unrelatedIconUrl))
         assertFalse(requestedUrls.any { it.contains("list=search") })
+    }
+
+    @Test
+    fun `rejects Mint Mobile for a T-Mobile lookup in every artwork source`() {
+        val requests = mutableListOf<String>()
+        val mintUrl = "https://is1-ssl.mzstatic.com/image/thumb/Mint/512x512bb.jpg"
+        val mintBytes = encodeTestPng(width = 512, height = 512, color = 0xFF50B781.toInt())
+        val fetcher = RemoteCarrierLogoFetcher(
+            HttpFetcher { url ->
+                requests.add(url)
+                when {
+                    url.contains("action=wbsearchentities") ->
+                        """{"search":[{"id":"Q999","label":"Mint Mobile","description":"mobile network operator"}]}"""
+                            .toByteArray()
+                    url.contains("itunes.apple.com/search") ->
+                        """{"results":[{"trackName":"Mint Mobile","sellerName":"UVNV, Inc.","primaryGenreName":"Utilities","artworkUrl512":"$mintUrl"}]}"""
+                            .toByteArray()
+                    url.contains("list=search") ->
+                        """{"query":{"search":[{"title":"File:Mint Mobile logo.svg"}]}}""".toByteArray()
+                    url == mintUrl -> mintBytes
+                    else -> null
+                }
+            },
+        )
+
+        assertEquals(LogoFetchResult.NotFound, fetcher.fetchLogo(CarrierIdentity("T-Mobile")))
+        assertFalse(requests.any { it == mintUrl || it.contains("wbgetentities") || it.contains("prop=imageinfo") })
     }
 
     @Test
@@ -807,7 +834,7 @@ class RemoteCarrierLogoFetcherTest {
         val requestedUrls = mutableListOf<String>()
         val squareIconBytes = encodeTestPng(width = 256, height = 256, color = 0xFF0078D4.toInt())
         val wordmarkThumbUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/360px-Acme_wordmark.png"
-        val squareIconUrl = "https://upload.wikimedia.org/wikipedia/commons/Acme_icon.png"
+        val squareIconUrl = "https://upload.wikimedia.org/wikipedia/commons/Acme_Wireless_icon.png"
 
         val fetcher = RemoteCarrierLogoFetcher(
             HttpFetcher { url ->
@@ -878,14 +905,14 @@ class RemoteCarrierLogoFetcherTest {
                           "query": {
                             "search": [
                               {"title": "File:Unrelated_icon.png"},
-                              {"title": "File:Acme_wide_banner.png"},
-                              {"title": "File:Acme_icon.png"}
+                              {"title": "File:Acme_Wireless_wide_banner.png"},
+                              {"title": "File:Acme_Wireless_icon.png"}
                             ]
                           }
                         }
                         """.trimIndent().toByteArray(Charsets.UTF_8)
 
-                    url.contains("prop=imageinfo") && url.contains("Acme_icon.png") ->
+                    url.contains("prop=imageinfo") && url.contains("Acme_Wireless_icon.png") ->
                         """
                         {
                           "query": {
@@ -901,17 +928,17 @@ class RemoteCarrierLogoFetcherTest {
                                 ]
                               },
                               "403": {
-                                "title": "File:Acme_wide_banner.png",
+                                "title": "File:Acme_Wireless_wide_banner.png",
                                 "imageinfo": [
                                   {
                                     "width": 900,
                                     "height": 200,
-                                    "url": "https://upload.wikimedia.org/wikipedia/commons/Acme_wide_banner.png"
+                                    "url": "https://upload.wikimedia.org/wikipedia/commons/Acme_Wireless_wide_banner.png"
                                   }
                                 ]
                               },
                               "404": {
-                                "title": "File:Acme_icon.png",
+                                "title": "File:Acme_Wireless_icon.png",
                                 "imageinfo": [
                                   {
                                     "width": 256,
@@ -1150,7 +1177,6 @@ class RemoteCarrierLogoFetcherTest {
         )
 
         assertEquals(LogoFetchResult.NotFound, fetcher.fetchLogo(CarrierIdentity("No Service")))
-        assertEquals(LogoFetchResult.NotFound, fetcher.fetchLogo(CarrierIdentity("Android")))
         assertEquals(LogoFetchResult.NotFound, fetcher.fetchLogo(CarrierIdentity("   ")))
         assertEquals(0, requestedUrls.size)
 
