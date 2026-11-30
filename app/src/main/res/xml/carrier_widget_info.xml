@@ -7,6 +7,7 @@
     android:minResizeHeight="40dp"
     android:minResizeWidth="40dp"
     android:minWidth="110dp"
+    android:previewLayout="@layout/widget_picker_preview"
     android:resizeMode="horizontal|vertical"
     android:targetCellHeight="2"
     android:targetCellWidth="2"

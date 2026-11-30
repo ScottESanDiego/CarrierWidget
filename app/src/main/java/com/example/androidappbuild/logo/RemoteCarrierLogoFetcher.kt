@@ -2,6 +2,7 @@ package com.example.androidappbuild.logo
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.Log
 import com.example.androidappbuild.network.CarrierIdentity
 import org.json.JSONException
@@ -10,7 +11,9 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLConnection
 import java.net.URLEncoder
 import java.text.Normalizer
 import kotlin.math.max
@@ -34,23 +37,30 @@ sealed interface LogoFetchResult {
 }
 
 /**
- * [HttpFetcher] backed by [HttpURLConnection] with bounded redirects and payload size cap.
+ * One artwork lookup's HTTP transport, with a shared time budget across its requests.
  */
-class UrlConnectionHttpFetcher : HttpFetcher {
+class UrlConnectionHttpFetcher(
+    private val openConnection: (URL) -> URLConnection = URL::openConnection,
+    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
+) : HttpFetcher {
+    private val deadlineMs = elapsedRealtime() + LOOKUP_BUDGET_MS
+
     @Throws(IOException::class)
     override fun getBytes(url: String): ByteArray? {
         var currentUrl = URL(url)
         for (hop in 0..MAX_REDIRECT_HOPS) {
-            val connection = (currentUrl.openConnection() as? HttpURLConnection)
+            val timeLeft = timeLeftMs()
+            val connection = (openConnection(currentUrl) as? HttpURLConnection)
                 ?: throw IOException("Unsupported URL protocol: ${currentUrl.protocol}")
             connection.requestMethod = "GET"
             connection.setRequestProperty("User-Agent", USER_AGENT)
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
+            connection.connectTimeout = minOf(CONNECT_TIMEOUT_MS, timeLeft)
+            connection.readTimeout = minOf(READ_TIMEOUT_MS, timeLeft)
             connection.instanceFollowRedirects = false
 
             try {
                 val code = connection.responseCode
+                timeLeftMs()
                 if (code in REDIRECT_CODES) {
                     val location = connection.getHeaderField("Location")
                     if (location.isNullOrBlank() || hop == MAX_REDIRECT_HOPS) {
@@ -59,12 +69,16 @@ class UrlConnectionHttpFetcher : HttpFetcher {
                     currentUrl = URL(currentUrl, location)
                     continue
                 }
-                if (code == HttpURLConnection.HTTP_NOT_FOUND || code !in 200..299) {
+                if (code == 408 || code == 429 || code >= 500) {
+                    throw IOException("Artwork HTTP request failed ($code)")
+                }
+                if (code !in 200..299) {
                     return null
                 }
                 if (connection.contentLengthLong > MAX_PAYLOAD_BYTES) {
                     return null
                 }
+                connection.readTimeout = minOf(READ_TIMEOUT_MS, timeLeftMs())
                 return readBoundedBytes(connection.inputStream, MAX_PAYLOAD_BYTES)
             } finally {
                 connection.disconnect()
@@ -79,7 +93,9 @@ class UrlConnectionHttpFetcher : HttpFetcher {
             val output = ByteArrayOutputStream()
             var total = 0
             while (true) {
+                timeLeftMs()
                 val read = stream.read(buffer)
+                timeLeftMs()
                 if (read == -1) break
                 total += read
                 if (total > maxBytes) {
@@ -91,10 +107,19 @@ class UrlConnectionHttpFetcher : HttpFetcher {
         }
     }
 
+    private fun timeLeftMs(): Int {
+        val remaining = deadlineMs - elapsedRealtime()
+        if (Thread.currentThread().isInterrupted || remaining <= 0) {
+            throw SocketTimeoutException("Carrier artwork lookup timed out or stopped")
+        }
+        return remaining.toInt()
+    }
+
     companion object {
         const val USER_AGENT = "CarrierWidgetAndroid/1.0 (https://github.com/local/carrier-widget)"
         const val CONNECT_TIMEOUT_MS = 5_000
         const val READ_TIMEOUT_MS = 8_000
+        internal const val LOOKUP_BUDGET_MS = 20_000L
         const val MAX_REDIRECT_HOPS = 4
         const val MAX_PAYLOAD_BYTES = 2 * 1024 * 1024
 
@@ -111,7 +136,7 @@ class UrlConnectionHttpFetcher : HttpFetcher {
  *    [LogoFetchResult.NotFound] instead of wide wordmarks so the square procedural mark is kept).
  */
 class RemoteCarrierLogoFetcher(
-    private val http: HttpFetcher = UrlConnectionHttpFetcher(),
+    private val http: HttpFetcher,
 ) {
     fun fetchLogo(carrier: CarrierIdentity): LogoFetchResult {
         if (carrier.isAirplaneMode || !carrier.hasCellularService) {

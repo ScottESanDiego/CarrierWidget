@@ -1,5 +1,8 @@
 package com.example.androidappbuild
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.network.NetworkSnapshot
 import com.example.androidappbuild.network.WifiChannelInfo
@@ -7,16 +10,33 @@ import com.example.androidappbuild.network.WifiChannelMapper
 import com.example.androidappbuild.network.WifiLinkInfo
 import com.example.androidappbuild.network.WifiLinkState
 import com.example.androidappbuild.network.WifiStatus
+import com.example.androidappbuild.network.displayLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
-/**
- * Pure JVM tests for Wi-Fi frequency-to-channel mapping, SSID cleanup, and overlay text formatting.
- */
+/** Tests Wi-Fi channel mapping, SSID cleanup, and the shared widget text resources. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [37], qualifiers = "en-rUS")
 class WifiChannelMapperTest {
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun `carrier service flags are independent of display name`() {
+        assertTrue(CarrierIdentity("No Service").hasCellularService)
+        assertTrue(CarrierIdentity("Airplane Mode").hasCellularService)
+        assertFalse(CarrierIdentity.noService().hasCellularService)
+        assertFalse(CarrierIdentity.airplaneMode().hasCellularService)
+        assertTrue(CarrierIdentity.airplaneMode().isAirplaneMode)
+        assertEquals("No Service", CarrierIdentity.noService().displayLabel(context))
+        assertEquals("Airplane Mode", CarrierIdentity.airplaneMode().displayLabel(context))
+    }
+
     @Test
     fun `maps 2_4 GHz frequencies to channels 1 through 14`() {
         assertEquals(WifiChannelInfo(1, "2.4 GHz"), WifiChannelMapper.fromFrequencyMhz(2412))
@@ -53,8 +73,8 @@ class WifiChannelMapperTest {
 
     @Test
     fun `formats overlay text for connected and disconnected Wi-Fi`() {
-        assertNull(WifiStatus(connected = false).formatOverlayText())
-        assertNull(WifiStatus(connected = false).formatOverlayText(compact = true))
+        assertNull(WifiStatus(connected = false).formatOverlayText(context))
+        assertNull(WifiStatus(connected = false).formatOverlayText(context, compact = true))
 
         val full = WifiStatus(
             connected = true,
@@ -62,7 +82,7 @@ class WifiChannelMapperTest {
             frequencyMhz = 5180,
             channelInfo = WifiChannelInfo(36, "5 GHz"),
         )
-        assertEquals("HomeWiFi\n5 GHz: Ch 36", full.formatOverlayText())
+        assertEquals("HomeWiFi\n5 GHz: Ch 36", full.formatOverlayText(context))
 
         val channelOnly = WifiStatus(
             connected = true,
@@ -70,7 +90,7 @@ class WifiChannelMapperTest {
             frequencyMhz = null,
             channelInfo = WifiChannelInfo(6, "2.4 GHz"),
         )
-        assertEquals("Wi-Fi\n2.4 GHz: Ch 6", channelOnly.formatOverlayText())
+        assertEquals("Wi-Fi\n2.4 GHz: Ch 6", channelOnly.formatOverlayText(context))
 
         val redactedWithFreq = WifiStatus(
             connected = true,
@@ -78,7 +98,7 @@ class WifiChannelMapperTest {
             frequencyMhz = 2437,
             channelInfo = WifiChannelInfo(6, "2.4 GHz"),
         )
-        assertEquals("Wi-Fi\n2.4 GHz: Ch 6", redactedWithFreq.formatOverlayText())
+        assertEquals("Wi-Fi\n2.4 GHz: Ch 6", redactedWithFreq.formatOverlayText(context))
 
         val freqOnly = WifiStatus(
             connected = true,
@@ -86,7 +106,7 @@ class WifiChannelMapperTest {
             frequencyMhz = 5935,
             channelInfo = null,
         )
-        assertEquals("GuestNet", freqOnly.formatOverlayText())
+        assertEquals("GuestNet", freqOnly.formatOverlayText(context))
 
         val ssidOnly = WifiStatus(
             connected = true,
@@ -94,10 +114,10 @@ class WifiChannelMapperTest {
             frequencyMhz = null,
             channelInfo = null,
         )
-        assertEquals("Office-5G", ssidOnly.formatOverlayText())
+        assertEquals("Office-5G", ssidOnly.formatOverlayText(context))
 
         val minimalConnected = WifiStatus(connected = true)
-        assertEquals("Wi-Fi (grant location for SSID)", minimalConnected.formatOverlayText())
+        assertEquals("Wi-Fi (grant location for SSID)", minimalConnected.formatOverlayText(context))
     }
 
     @Test
@@ -194,14 +214,14 @@ class WifiChannelMapperTest {
         val idle2G = WifiLinkInfo(linkId = 1, channel = 6, band = "2.4 GHz", state = WifiLinkState.IDLE)
         val noFreq60G = WifiLinkInfo(linkId = 2, channel = 1, band = "60 GHz", state = WifiLinkState.ACTIVE)
 
-        assertEquals("5 GHz: Ch 36", active5G.formatLine())
-        assertEquals("5G: Ch 36", active5G.formatLine(compact = true))
+        assertEquals("5 GHz: Ch 36", active5G.formatLine(context))
+        assertEquals("5G: Ch 36", active5G.formatLine(context, compact = true))
 
-        assertEquals("2.4 GHz: Ch 6 (idle)", idle2G.formatLine())
-        assertEquals("2.4G: Ch 6 (idle)", idle2G.formatLine(compact = true))
+        assertEquals("2.4 GHz: Ch 6 (idle)", idle2G.formatLine(context))
+        assertEquals("2.4G: Ch 6 (idle)", idle2G.formatLine(context, compact = true))
 
-        assertEquals("60 GHz: Ch 1", noFreq60G.formatLine())
-        assertEquals("60G: Ch 1", noFreq60G.formatLine(compact = true))
+        assertEquals("60 GHz: Ch 1", noFreq60G.formatLine(context))
+        assertEquals("60G: Ch 1", noFreq60G.formatLine(context, compact = true))
     }
 
     @Test
@@ -212,8 +232,8 @@ class WifiChannelMapperTest {
             frequencyMhz = 2437,
             channelInfo = WifiChannelInfo(6, "2.4 GHz"),
         )
-        val standard = single2G.formatOverlayText()
-        val compact = single2G.formatOverlayText(compact = true)
+        val standard = single2G.formatOverlayText(context)
+        val compact = single2G.formatOverlayText(context, compact = true)
 
         assertEquals("MyWiFi\n2.4 GHz: Ch 6", standard)
         assertEquals("MyWiFi\n2.4G: Ch 6", compact)
@@ -234,13 +254,13 @@ class WifiChannelMapperTest {
         assertTrue(mlo2Link.isMlo)
         assertEquals(
             "HomeWiFi\n5 GHz: Ch 36\n6 GHz: Ch 37",
-            mlo2Link.formatOverlayText(),
+            mlo2Link.formatOverlayText(context),
         )
 
         val redactedMlo = mlo2Link.copy(ssid = null)
         assertEquals(
             "Wi-Fi\n5 GHz: Ch 36\n6 GHz: Ch 37",
-            redactedMlo.formatOverlayText(),
+            redactedMlo.formatOverlayText(context),
         )
     }
 
@@ -259,8 +279,8 @@ class WifiChannelMapperTest {
         assertTrue(mlo3Link.isMlo)
         assertEquals(3, mlo3Link.displayMloLinks.size)
 
-        val standard = mlo3Link.formatOverlayText()
-        val compact = mlo3Link.formatOverlayText(compact = true)
+        val standard = mlo3Link.formatOverlayText(context)
+        val compact = mlo3Link.formatOverlayText(context, compact = true)
         assertEquals(
             "MyWiFi\n5 GHz: Ch 36\n6 GHz: Ch 37\n2.4 GHz: Ch 6 (idle)",
             standard,
@@ -287,8 +307,8 @@ class WifiChannelMapperTest {
             ),
         )
         assertFalse(singleMloLink.isMlo)
-        assertEquals("HomeWiFi\n5 GHz: Ch 36", singleMloLink.formatOverlayText())
-        assertEquals("HomeWiFi\n5G: Ch 36", singleMloLink.formatOverlayText(compact = true))
+        assertEquals("HomeWiFi\n5 GHz: Ch 36", singleMloLink.formatOverlayText(context))
+        assertEquals("HomeWiFi\n5G: Ch 36", singleMloLink.formatOverlayText(context, compact = true))
 
         val nonMloCompactNoSsid = WifiStatus(
             connected = true,
@@ -297,6 +317,6 @@ class WifiChannelMapperTest {
             channelInfo = WifiChannelInfo(1, "6 GHz"),
         )
         assertFalse(nonMloCompactNoSsid.isMlo)
-        assertEquals("Wi-Fi\n6G: Ch 1", nonMloCompactNoSsid.formatOverlayText(compact = true))
+        assertEquals("Wi-Fi\n6G: Ch 1", nonMloCompactNoSsid.formatOverlayText(context, compact = true))
     }
 }

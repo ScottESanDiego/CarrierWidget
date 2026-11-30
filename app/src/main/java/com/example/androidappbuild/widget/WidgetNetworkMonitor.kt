@@ -13,6 +13,7 @@ import android.net.wifi.WifiInfo
 import android.util.Log
 import com.example.androidappbuild.network.MobileNetworkTypeObserver
 import com.example.androidappbuild.network.WifiChannelMapper
+import java.util.UUID
 
 /**
  * Registers and unregisters persistent in-process network callbacks
@@ -25,19 +26,19 @@ object WidgetNetworkMonitor {
     private const val REQUEST_CODE_WIFI = 4210
     private const val REQUEST_CODE_CELLULAR = 4211
 
-    private val monitoredTransports = listOf(
+    private const val FALLBACK_PREFS = "widget_network_fallbacks"
+
+    private val monitoredTransports = mapOf(
         NetworkCapabilities.TRANSPORT_WIFI to REQUEST_CODE_WIFI,
         NetworkCapabilities.TRANSPORT_CELLULAR to REQUEST_CODE_CELLULAR,
     )
 
     private val lock = Any()
     private val mobileNetworkTypeObserver = MobileNetworkTypeObserver()
-    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
-    private var cellularCallback: ConnectivityManager.NetworkCallback? = null
+    private val transportCallbacks = mutableMapOf<Int, TransportCallback>()
+    private val armedFallbacks = mutableMapOf<Int, PendingIntent>()
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
-
-    @Volatile
-    private var lastSeenWifiSignature: String? = null
+    private var migratedLegacyFallbacks = false
 
     @SuppressLint("MissingPermission")
     fun register(context: Context, armPendingIntents: Boolean = true) {
@@ -48,33 +49,17 @@ object WidgetNetworkMonitor {
             mobileNetworkTypeObserver.register(appContext) {
                 WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
             }
-            if (wifiCallback == null) {
-                val cb = createWifiNetworkCallback(appContext)
-                val request = NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .build()
+            val newCallbacks = mutableListOf<TransportCallback>()
+            for ((transport, requestCode) in monitoredTransports) {
+                if (transport in transportCallbacks) continue
+                val callback = TransportCallback(appContext, cm, transport, requestCode)
                 try {
-                    cm.registerNetworkCallback(request, cb)
-                    wifiCallback = cb
-                    Log.d(TAG, "WidgetNetworkMonitor: registered in-process Wi-Fi callback")
+                    cm.registerNetworkCallback(callback.request, callback)
+                    transportCallbacks[transport] = callback
+                    newCallbacks.add(callback)
+                    Log.d(TAG, "WidgetNetworkMonitor: registered callback for transport=$transport")
                 } catch (e: RuntimeException) {
-                    Log.w(TAG, "WidgetNetworkMonitor: failed to register Wi-Fi callback", e)
-                }
-            }
-
-            if (cellularCallback == null) {
-                val cb = createCellularNetworkCallback(appContext)
-                val request = NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .build()
-                try {
-                    cm.registerNetworkCallback(request, cb)
-                    cellularCallback = cb
-                    Log.d(TAG, "WidgetNetworkMonitor: registered in-process Cellular callback")
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "WidgetNetworkMonitor: failed to register Cellular callback", e)
+                    Log.w(TAG, "WidgetNetworkMonitor: failed to register callback for transport=$transport", e)
                 }
             }
 
@@ -83,17 +68,28 @@ object WidgetNetworkMonitor {
                     val defaultWifi = cm.activeNetwork?.takeIf { network ->
                         cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
                     }
-                    val cb = createDefaultNetworkCallback(appContext, defaultWifi)
-                    cm.registerDefaultNetworkCallback(cb)
-                    defaultNetworkCallback = cb
+                    val callback = createDefaultNetworkCallback(appContext, defaultWifi)
+                    cm.registerDefaultNetworkCallback(callback)
+                    defaultNetworkCallback = callback
                     Log.d(TAG, "WidgetNetworkMonitor: registered default network callback")
                 } catch (e: RuntimeException) {
                     Log.w(TAG, "WidgetNetworkMonitor: failed to register default network callback", e)
                 }
             }
 
-            if (armPendingIntents) {
-                armPendingIntentsLocked(appContext, cm)
+            // Registration delivers initial availability asynchronously. Seed only new callbacks;
+            // subsequent changes come from the transport callbacks, even for non-default networks.
+            if (newCallbacks.isNotEmpty()) {
+                val available = readAvailableNetworks(cm)
+                for (callback in newCallbacks) {
+                    for ((network, capabilities) in available) {
+                        if (callback.request.canBeSatisfiedBy(capabilities)) callback.activeNetworks.add(network)
+                    }
+                }
+            }
+            if (armPendingIntents || newCallbacks.isNotEmpty()) {
+                retireLegacyFallbacks(appContext, cm)
+                for (callback in transportCallbacks.values) callback.updateFallbackLocked()
             }
         }
     }
@@ -103,39 +99,19 @@ object WidgetNetworkMonitor {
         val cm = appContext.getSystemService(ConnectivityManager::class.java)
 
         synchronized(lock) {
-            lastSeenWifiSignature = null
             mobileNetworkTypeObserver.unregister()
-
-            wifiCallback?.let { cb ->
+            val callbacks = transportCallbacks.values.toList() + listOfNotNull(defaultNetworkCallback)
+            transportCallbacks.clear()
+            defaultNetworkCallback = null
+            for (callback in callbacks) {
                 try {
-                    cm?.unregisterNetworkCallback(cb)
+                    cm?.unregisterNetworkCallback(callback)
                 } catch (e: RuntimeException) {
-                    Log.w(TAG, "WidgetNetworkMonitor: failed to unregister Wi-Fi callback", e)
+                    Log.w(TAG, "WidgetNetworkMonitor: failed to unregister network callback", e)
                 }
-                wifiCallback = null
             }
-
-            cellularCallback?.let { cb ->
-                try {
-                    cm?.unregisterNetworkCallback(cb)
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "WidgetNetworkMonitor: failed to unregister Cellular callback", e)
-                }
-                cellularCallback = null
-            }
-
-            defaultNetworkCallback?.let { cb ->
-                try {
-                    cm?.unregisterNetworkCallback(cb)
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "WidgetNetworkMonitor: failed to unregister default network callback", e)
-                }
-                defaultNetworkCallback = null
-            }
-
-            for ((_, requestCode) in monitoredTransports) {
-                cancelPendingIntent(appContext, cm, requestCode)
-            }
+            for (requestCode in monitoredTransports.values) cancelFallbackLocked(appContext, cm, requestCode)
+            retireLegacyFallbacks(appContext, cm)
             Log.d(TAG, "WidgetNetworkMonitor: unregistered all network callbacks")
         }
     }
@@ -161,148 +137,78 @@ object WidgetNetworkMonitor {
         return "${ssid.orEmpty()}|${frequencyMhz ?: ""}|$mloLinks"
     }
 
+    @Suppress("DEPRECATION") // One initial snapshot before asynchronous callback delivery.
     @SuppressLint("MissingPermission")
-    private fun armPendingIntentsLocked(
-        appContext: Context,
-        cm: ConnectivityManager,
-    ) {
-        val activeCapabilities = try {
-            cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+    private fun readAvailableNetworks(cm: ConnectivityManager): Map<Network, NetworkCapabilities> =
+        try {
+            cm.allNetworks.mapNotNull { network ->
+                cm.getNetworkCapabilities(network)?.let { network to it }
+            }.toMap()
         } catch (e: RuntimeException) {
-            Log.w(TAG, "WidgetNetworkMonitor: failed to query active network capabilities", e)
-            null
+            Log.w(TAG, "WidgetNetworkMonitor: initial network capabilities unavailable", e)
+            emptyMap()
         }
 
-        for ((transportType, requestCode) in monitoredTransports) {
-            val isActive = activeCapabilities != null &&
-                activeCapabilities.hasTransport(transportType) &&
-                activeCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            if (isActive) {
-                cancelPendingIntent(appContext, cm, requestCode)
-            } else {
-                armPendingIntentLocked(appContext, cm, transportType, requestCode)
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun armPendingIntentLocked(
-        appContext: Context,
-        cm: ConnectivityManager,
-        transportType: Int,
-        requestCode: Int,
+    private class TransportCallback(
+        private val appContext: Context,
+        private val cm: ConnectivityManager,
+        private val transport: Int,
+        private val requestCode: Int,
+    ) : ConnectivityManager.NetworkCallback(
+        if (transport == NetworkCapabilities.TRANSPORT_WIFI) {
+            ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO
+        } else {
+            0
+        },
     ) {
         val request = NetworkRequest.Builder()
-            .addTransportType(transportType)
+            .addTransportType(transport)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
-        val pendingIntent = buildPendingIntent(
-            appContext = appContext,
-            requestCode = requestCode,
-            flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        ) ?: return
-        try {
-            cm.registerNetworkCallback(request, pendingIntent)
-            Log.d(
-                TAG,
-                "WidgetNetworkMonitor: armed PendingIntent fallback for transport=$transportType",
-            )
-        } catch (e: RuntimeException) {
-            Log.w(
-                TAG,
-                "WidgetNetworkMonitor: failed to register PendingIntent for transport=$transportType",
-                e,
-            )
-        }
-    }
+        val activeNetworks = mutableSetOf<Network>()
+        private val wifiSignatures = mutableMapOf<Network, String?>()
 
-    @SuppressLint("MissingPermission")
-    private fun rearmPendingIntentIfInactive(
-        appContext: Context,
-        transportType: Int,
-        requestCode: Int,
-    ) {
-        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
-        synchronized(lock) {
-            val isRegistered = when (transportType) {
-                NetworkCapabilities.TRANSPORT_WIFI -> wifiCallback != null
-                NetworkCapabilities.TRANSPORT_CELLULAR -> cellularCallback != null
-                else -> false
+        override fun onAvailable(network: Network) {
+            synchronized(lock) {
+                if (transportCallbacks[transport] !== this) return
+                activeNetworks.add(network)
+                updateFallbackLocked()
             }
-            if (!isRegistered) return
+            Log.d(TAG, "WidgetNetworkMonitor: onAvailable transport=$transport")
+            WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
+        }
 
-            val isActive = try {
-                cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }?.let { caps ->
-                    caps.hasTransport(transportType) &&
-                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                }
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "WidgetNetworkMonitor: failed to query active network capabilities", e)
-                null
-            } == true
+        override fun onLost(network: Network) {
+            synchronized(lock) {
+                if (transportCallbacks[transport] !== this) return
+                activeNetworks.remove(network)
+                wifiSignatures.remove(network)
+                updateFallbackLocked()
+            }
+            Log.d(TAG, "WidgetNetworkMonitor: onLost transport=$transport")
+            WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
+        }
 
-            if (isActive) {
-                cancelPendingIntent(appContext, cm, requestCode)
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (transport != NetworkCapabilities.TRANSPORT_WIFI) return
+            val signature = wifiCapabilitiesSignature(networkCapabilities.transportInfo as? WifiInfo)
+            synchronized(lock) {
+                if (transportCallbacks[transport] !== this) return
+                if (wifiSignatures.containsKey(network) && signature == wifiSignatures[network]) return
+                wifiSignatures[network] = signature
+            }
+            Log.d(TAG, "WidgetNetworkMonitor: Wi-Fi capabilities changed")
+            WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
+        }
+
+        fun updateFallbackLocked() {
+            if (activeNetworks.isEmpty()) {
+                armFallbackLocked(appContext, cm, request, requestCode)
             } else {
-                armPendingIntentLocked(appContext, cm, transportType, requestCode)
+                cancelFallbackLocked(appContext, cm, requestCode)
             }
         }
     }
-
-    private fun createWifiNetworkCallback(
-        appContext: Context,
-    ): ConnectivityManager.NetworkCallback =
-        object : ConnectivityManager.NetworkCallback(
-            ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO,
-        ) {
-            override fun onAvailable(network: Network) {
-                lastSeenWifiSignature = null
-                Log.d(TAG, "WidgetNetworkMonitor: Wi-Fi onAvailable")
-                WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
-            }
-
-            override fun onLost(network: Network) {
-                lastSeenWifiSignature = null
-                Log.d(TAG, "WidgetNetworkMonitor: Wi-Fi onLost")
-                rearmPendingIntentIfInactive(
-                    appContext = appContext,
-                    transportType = NetworkCapabilities.TRANSPORT_WIFI,
-                    requestCode = REQUEST_CODE_WIFI,
-                )
-                WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
-            }
-
-            override fun onCapabilitiesChanged(
-                network: Network,
-                networkCapabilities: NetworkCapabilities,
-            ) {
-                val sig = wifiCapabilitiesSignature(networkCapabilities.transportInfo as? WifiInfo)
-                if (sig != null && sig == lastSeenWifiSignature) return
-                lastSeenWifiSignature = sig
-                Log.d(TAG, "WidgetNetworkMonitor: Wi-Fi capabilities changed")
-                WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
-            }
-        }
-
-    private fun createCellularNetworkCallback(
-        appContext: Context,
-    ): ConnectivityManager.NetworkCallback =
-        object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                Log.d(TAG, "WidgetNetworkMonitor: Cellular onAvailable")
-                WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
-            }
-
-            override fun onLost(network: Network) {
-                Log.d(TAG, "WidgetNetworkMonitor: Cellular onLost")
-                rearmPendingIntentIfInactive(
-                    appContext = appContext,
-                    transportType = NetworkCapabilities.TRANSPORT_CELLULAR,
-                    requestCode = REQUEST_CODE_CELLULAR,
-                )
-                WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
-            }
-        }
 
     private fun createDefaultNetworkCallback(
         appContext: Context,
@@ -328,32 +234,73 @@ object WidgetNetworkMonitor {
             }
         }
 
-    private fun cancelPendingIntent(
-        appContext: Context,
-        cm: ConnectivityManager?,
+    @SuppressLint("MissingPermission")
+    private fun armFallbackLocked(
+        context: Context,
+        cm: ConnectivityManager,
+        request: NetworkRequest,
         requestCode: Int,
     ) {
-        val pendingIntent = buildPendingIntent(
-            appContext = appContext,
-            requestCode = requestCode,
-            flags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-        ) ?: return
+        if (requestCode in armedFallbacks) return
+        cancelFallbackLocked(context, cm, requestCode)
+        // ConnectivityService matches Intent filters and releases a delivered fallback later.
+        // A fresh identifier keeps transport requests and rapid re-arms independent.
+        val identifier = UUID.randomUUID().toString()
+        val pendingIntent = buildFallback(context, requestCode, identifier, PendingIntent.FLAG_UPDATE_CURRENT)
+            ?: return
+        val preferences = context.getSharedPreferences(FALLBACK_PREFS, Context.MODE_PRIVATE)
+        preferences.edit().putString(requestCode.toString(), identifier).apply()
+        try {
+            cm.registerNetworkCallback(request, pendingIntent)
+            armedFallbacks[requestCode] = pendingIntent
+            Log.d(TAG, "WidgetNetworkMonitor: armed PendingIntent fallback request=$requestCode")
+        } catch (e: RuntimeException) {
+            pendingIntent.cancel()
+            preferences.edit().remove(requestCode.toString()).apply()
+            Log.w(TAG, "WidgetNetworkMonitor: failed to register PendingIntent request=$requestCode", e)
+        }
+    }
+
+    private fun cancelFallbackLocked(context: Context, cm: ConnectivityManager?, requestCode: Int) {
+        val preferences = context.getSharedPreferences(FALLBACK_PREFS, Context.MODE_PRIVATE)
+        val key = requestCode.toString()
+        val identifier = preferences.getString(key, null)
+        val pendingIntent = armedFallbacks.remove(requestCode) ?: identifier?.let {
+            buildFallback(context, requestCode, it, PendingIntent.FLAG_NO_CREATE)
+        }
+        pendingIntent?.let { cancelFallback(cm, it, requestCode) }
+        if (identifier != null) preferences.edit().remove(key).apply()
+    }
+
+    private fun retireLegacyFallbacks(context: Context, cm: ConnectivityManager?) {
+        if (migratedLegacyFallbacks) return
+        for (requestCode in monitoredTransports.values) {
+            val legacyIntent = Intent(context, CarrierWidgetProvider::class.java).setAction(ACTION_NETWORK_EVENT)
+            PendingIntent.getBroadcast(
+                context, requestCode, legacyIntent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )?.let { cancelFallback(cm, it, requestCode) }
+        }
+        migratedLegacyFallbacks = true
+    }
+
+    private fun cancelFallback(cm: ConnectivityManager?, pendingIntent: PendingIntent, requestCode: Int) {
         try {
             cm?.unregisterNetworkCallback(pendingIntent)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "WidgetNetworkMonitor: failed to unregister PendingIntent ($requestCode)", e)
+            Log.w(TAG, "WidgetNetworkMonitor: failed to unregister PendingIntent request=$requestCode", e)
         }
         pendingIntent.cancel()
     }
 
-    private fun buildPendingIntent(
-        appContext: Context,
+    private fun buildFallback(
+        context: Context,
         requestCode: Int,
+        identifier: String,
         flags: Int,
     ): PendingIntent? {
-        val intent = Intent(appContext, CarrierWidgetProvider::class.java).apply {
-            action = ACTION_NETWORK_EVENT
-        }
-        return PendingIntent.getBroadcast(appContext, requestCode, intent, flags)
+        val intent = Intent(context, WidgetRefreshReceiver::class.java)
+            .setAction(ACTION_NETWORK_EVENT)
+            .setIdentifier(identifier)
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags or PendingIntent.FLAG_IMMUTABLE)
     }
 }

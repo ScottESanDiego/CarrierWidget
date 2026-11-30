@@ -6,9 +6,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.androidappbuild.logo.HttpFetcher
 import com.example.androidappbuild.logo.LogoFetchResult
 import com.example.androidappbuild.logo.RemoteCarrierLogoFetcher
+import com.example.androidappbuild.logo.UrlConnectionHttpFetcher
 import com.example.androidappbuild.network.CarrierIdentity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,6 +18,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 
 /**
  * Tests the strict square-only 4-tier carrier logo discovery waterfall:
@@ -26,6 +31,32 @@ import java.io.IOException
 @Config(sdk = [37])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RemoteCarrierLogoFetcherTest {
+    @Test
+    fun `transport rejects a response that finishes reading after the shared request deadline`() {
+        var elapsed = 0L
+        var disconnected = false
+        val transport = UrlConnectionHttpFetcher(
+            openConnection = { url ->
+                object : HttpURLConnection(url) {
+                    override fun connect() = Unit
+                    override fun usingProxy() = false
+                    override fun disconnect() { disconnected = true }
+                    override fun getResponseCode() = HTTP_OK
+                    override fun getInputStream(): InputStream = object : InputStream() {
+                        override fun read(): Int {
+                            elapsed += UrlConnectionHttpFetcher.LOOKUP_BUDGET_MS
+                            return -1
+                        }
+                    }
+                }
+            },
+            elapsedRealtime = { elapsed },
+        )
+
+        assertThrows(SocketTimeoutException::class.java) { transport.getBytes("https://example.test/logo") }
+        assertTrue(disconnected)
+    }
+
     @Test
     fun `fetches T-Mobile logo from Wikidata P154 and Commons Special FilePath`() {
         val requestedUrls = mutableListOf<String>()
@@ -1176,7 +1207,7 @@ class RemoteCarrierLogoFetcherTest {
             },
         )
 
-        assertEquals(LogoFetchResult.NotFound, fetcher.fetchLogo(CarrierIdentity("No Service")))
+        assertEquals(LogoFetchResult.NotFound, fetcher.fetchLogo(CarrierIdentity.noService()))
         assertEquals(LogoFetchResult.NotFound, fetcher.fetchLogo(CarrierIdentity("   ")))
         assertEquals(0, requestedUrls.size)
 

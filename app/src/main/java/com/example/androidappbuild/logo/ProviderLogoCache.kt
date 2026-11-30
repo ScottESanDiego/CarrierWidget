@@ -8,7 +8,12 @@ import com.example.androidappbuild.network.CarrierIdentity
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Properties
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Origin of a cached or rendered provider logo bitmap.
@@ -40,6 +45,7 @@ data class CachedLogoResult(
     val diskFile: File,
     val expiresAtMs: Long,
     val needsRemoteRefresh: Boolean,
+    val artworkRevision: String,
     val sourceUrl: String? = null,
 )
 
@@ -56,6 +62,47 @@ class ProviderLogoCache(
     private val fallbackTtlMs: Long = DEFAULT_FALLBACK_TTL_MS,
 ) {
     private val cacheDir = File((context.applicationContext ?: context).filesDir, "provider_logos")
+
+    internal fun cacheKeyFor(carrier: CarrierIdentity): String =
+        buildFullKey(ProviderLogoCatalog.cacheKeyFor(carrier), DEFAULT_WIDTH_PX, DEFAULT_HEIGHT_PX, DEFAULT_ALPHA)
+
+    /** Checks expiry without decoding an image or writing access metadata. */
+    internal fun needsRemoteRefresh(cacheKey: String): Boolean {
+        synchronized(lock) {
+            val stamp = pngStamp(File(cacheDir, "$cacheKey.png")) ?: return true
+            val meta = metadataFor(cacheKey, stamp)
+            return meta == null || computeNeedsRemoteRefresh(meta.source, meta.expiresAtMs, clock())
+        }
+    }
+
+    internal fun artworkRevision(cacheKey: String): String? {
+        synchronized(lock) {
+            val stamp = pngStamp(File(cacheDir, "$cacheKey.png")) ?: return null
+            return artworkRevision(cacheKey, metadataFor(cacheKey, stamp), stamp)
+        }
+    }
+
+    private fun metadataFor(cacheKey: String, stamp: String): LogoMetadata? {
+        val key = memoryKey(cacheKey)
+        return matchingMemoryEntry(key, stamp)?.metadata ?: matchingMemoryEntry(grayscaleMemoryKey(key), stamp)?.metadata
+            ?: readMetadata(File(cacheDir, "$cacheKey.meta"))
+    }
+
+    private fun artworkRevision(cacheKey: String, metadata: LogoMetadata?, stamp: String?): String =
+        "$cacheKey/${metadata?.artworkId.orEmpty()}/${stamp.orEmpty()}"
+
+    private fun matchingMemoryEntry(key: String, stamp: String?): MemoryEntry? =
+        stamp?.let { memoryCache.get(key)?.takeIf { entry -> entry.pngStamp == stamp && !entry.bitmap.isRecycled } }
+
+    internal fun cacheGeneration(): Long = synchronized(lock) { generation }
+
+    internal fun applyIfCurrent(expectedGeneration: Long, update: () -> Unit): Boolean {
+        synchronized(lock) {
+            if (expectedGeneration != generation) return false
+            update()
+            return true
+        }
+    }
 
     /**
      * Returns an immediately usable logo from L1 memory, L2 disk, or dynamic procedural rendering.
@@ -78,44 +125,34 @@ class ProviderLogoCache(
 
         synchronized(lock) {
             val now = clock()
+            val diskStamp = pngStamp(diskFile)
             if (grayscale) {
-                val grayEntry = memoryCache.get(grayMemKey)
-                if (grayEntry != null && !grayEntry.bitmap.isRecycled && diskFile.isFile) {
-                    val updatedMeta = LogoMetadata(
-                        source = grayEntry.source,
-                        createdAtMs = grayEntry.createdAtMs,
-                        lastAccessedAtMs = now,
-                        expiresAtMs = grayEntry.expiresAtMs,
-                        sourceUrl = grayEntry.sourceUrl,
-                    )
-                    persistMetadata(updatedMeta, metaFile)
+                val grayEntry = matchingMemoryEntry(grayMemKey, diskStamp)
+                if (grayEntry != null) {
+                    val meta = grayEntry.metadata
+                    touchAccess(meta, now, metaFile)
                     return CachedLogoResult(
                         bitmap = grayEntry.bitmap,
                         cacheKey = fullKey,
                         fromCache = true,
-                        source = grayEntry.source,
+                        source = meta.source,
                         diskFile = diskFile,
-                        expiresAtMs = grayEntry.expiresAtMs,
+                        expiresAtMs = meta.expiresAtMs,
                         needsRemoteRefresh = if (isStatusIcon) {
                             false
                         } else {
-                            computeNeedsRemoteRefresh(grayEntry.source, grayEntry.expiresAtMs, now)
+                            computeNeedsRemoteRefresh(meta.source, meta.expiresAtMs, now)
                         },
-                        sourceUrl = grayEntry.sourceUrl,
+                        artworkRevision = artworkRevision(fullKey, meta, diskStamp),
+                        sourceUrl = meta.sourceUrl,
                     )
                 }
             }
 
-            val memEntry = memoryCache.get(memKey)
-            if (memEntry != null && !memEntry.bitmap.isRecycled && diskFile.isFile) {
-                val updatedMeta = LogoMetadata(
-                    source = memEntry.source,
-                    createdAtMs = memEntry.createdAtMs,
-                    lastAccessedAtMs = now,
-                    expiresAtMs = memEntry.expiresAtMs,
-                    sourceUrl = memEntry.sourceUrl,
-                )
-                persistMetadata(updatedMeta, metaFile)
+            val memEntry = matchingMemoryEntry(memKey, diskStamp)
+            if (memEntry != null) {
+                val meta = memEntry.metadata
+                touchAccess(meta, now, metaFile)
                 val resultBitmap = if (grayscale) {
                     val grayBitmap = ProviderLogoRenderer.toGrayscale(memEntry.bitmap)
                     memoryCache.put(grayMemKey, memEntry.copy(bitmap = grayBitmap))
@@ -127,25 +164,24 @@ class ProviderLogoCache(
                     bitmap = resultBitmap,
                     cacheKey = fullKey,
                     fromCache = true,
-                    source = memEntry.source,
+                    source = meta.source,
                     diskFile = diskFile,
-                    expiresAtMs = memEntry.expiresAtMs,
+                    expiresAtMs = meta.expiresAtMs,
                     needsRemoteRefresh = if (isStatusIcon) {
                         false
                     } else {
-                        computeNeedsRemoteRefresh(memEntry.source, memEntry.expiresAtMs, now)
+                        computeNeedsRemoteRefresh(meta.source, meta.expiresAtMs, now)
                     },
-                    sourceUrl = memEntry.sourceUrl,
+                    artworkRevision = artworkRevision(fullKey, meta, diskStamp),
+                    sourceUrl = meta.sourceUrl,
                 )
             }
 
-            if (diskFile.isFile) {
+            if (diskStamp != null) {
                 val decoded = BitmapFactory.decodeFile(diskFile.absolutePath)
                 if (decoded != null) {
                     val existingMeta = readMetadata(metaFile)
-                    val meta = if (existingMeta != null) {
-                        existingMeta.copy(lastAccessedAtMs = now)
-                    } else {
+                    val meta = existingMeta ?: run {
                         val created = diskFile.lastModified().takeIf { it > 0L } ?: now
                         LogoMetadata(
                             source = LogoSource.PROCEDURAL,
@@ -153,16 +189,12 @@ class ProviderLogoCache(
                             lastAccessedAtMs = now,
                             expiresAtMs = now + if (isStatusIcon) remoteTtlMs else fallbackTtlMs,
                             sourceUrl = null,
+                            artworkId = existingArtworkId(created, LogoSource.PROCEDURAL),
                         )
                     }
-                    persistMetadata(meta, metaFile)
-                    val colorEntry = MemoryEntry(
-                        bitmap = decoded,
-                        source = meta.source,
-                        createdAtMs = meta.createdAtMs,
-                        expiresAtMs = meta.expiresAtMs,
-                        sourceUrl = meta.sourceUrl,
-                    )
+                    if (existingMeta == null) persistMetadata(meta, metaFile)
+                    else touchAccess(meta, now, metaFile)
+                    val colorEntry = MemoryEntry(decoded, meta, diskStamp)
                     memoryCache.put(memKey, colorEntry)
                     val resultBitmap = if (grayscale) {
                         val grayBitmap = ProviderLogoRenderer.toGrayscale(decoded)
@@ -183,6 +215,7 @@ class ProviderLogoCache(
                         } else {
                             computeNeedsRemoteRefresh(meta.source, meta.expiresAtMs, now)
                         },
+                        artworkRevision = artworkRevision(fullKey, meta, diskStamp),
                         sourceUrl = meta.sourceUrl,
                     )
                 }
@@ -198,15 +231,9 @@ class ProviderLogoCache(
                 expiresAtMs = expiresAtMs,
                 sourceUrl = null,
             )
-            persistPng(rendered, diskFile)
+            val writtenStamp = persistPng(rendered, diskFile)
             persistMetadata(meta, metaFile)
-            val colorEntry = MemoryEntry(
-                bitmap = rendered,
-                source = LogoSource.PROCEDURAL,
-                createdAtMs = now,
-                expiresAtMs = expiresAtMs,
-                sourceUrl = null,
-            )
+            val colorEntry = MemoryEntry(rendered, meta, writtenStamp)
             memoryCache.put(memKey, colorEntry)
             val resultBitmap = if (grayscale) {
                 val grayBitmap = ProviderLogoRenderer.toGrayscale(rendered)
@@ -225,6 +252,7 @@ class ProviderLogoCache(
                 diskFile = diskFile,
                 expiresAtMs = expiresAtMs,
                 needsRemoteRefresh = !isStatusIcon,
+                artworkRevision = artworkRevision(fullKey, meta, writtenStamp),
                 sourceUrl = null,
             )
         }
@@ -271,15 +299,9 @@ class ProviderLogoCache(
                 expiresAtMs = expiresAtMs,
                 sourceUrl = sourceUrl,
             )
-            persistPng(rendered, diskFile)
+            val writtenStamp = persistPng(rendered, diskFile)
             persistMetadata(meta, metaFile)
-            val colorEntry = MemoryEntry(
-                bitmap = rendered,
-                source = LogoSource.REMOTE,
-                createdAtMs = now,
-                expiresAtMs = expiresAtMs,
-                sourceUrl = sourceUrl,
-            )
+            val colorEntry = MemoryEntry(rendered, meta, writtenStamp)
             memoryCache.put(memKey, colorEntry)
             val resultBitmap = if (grayscale) {
                 val grayBitmap = ProviderLogoRenderer.toGrayscale(rendered)
@@ -298,13 +320,14 @@ class ProviderLogoCache(
                 diskFile = diskFile,
                 expiresAtMs = expiresAtMs,
                 needsRemoteRefresh = false,
+                artworkRevision = artworkRevision(fullKey, meta, writtenStamp),
                 sourceUrl = sourceUrl,
             )
         }
     }
 
     /**
-     * Records a negative remote lookup result so the procedural fallback is retained for [fallbackTtlMs].
+     * Records a negative lookup for [fallbackTtlMs], retaining a previously retrieved logo.
      */
     fun markRemoteNotFound(
         carrier: CarrierIdentity,
@@ -321,10 +344,11 @@ class ProviderLogoCache(
         synchronized(lock) {
             val now = clock()
             val expiresAtMs = now + fallbackTtlMs
-            val memEntry = memoryCache.get(memKey)
-            val diskBitmap = if (memEntry != null && !memEntry.bitmap.isRecycled) {
+            val diskStamp = pngStamp(diskFile)
+            val memEntry = matchingMemoryEntry(memKey, diskStamp)
+            val diskBitmap = if (memEntry != null) {
                 memEntry.bitmap
-            } else if (diskFile.isFile) {
+            } else if (diskStamp != null) {
                 BitmapFactory.decodeFile(diskFile.absolutePath)
             } else {
                 null
@@ -335,30 +359,20 @@ class ProviderLogoCache(
                 heightPx,
                 alpha,
             )
-            if (!diskFile.isFile) {
-                persistPng(bitmap, diskFile)
-            }
+            val writtenStamp = if (diskBitmap == null) persistPng(bitmap, diskFile) else diskStamp
 
-            val existingMeta = readMetadata(metaFile)
-            val createdAtMs = existingMeta?.createdAtMs ?: memEntry?.createdAtMs ?: now
+            val existingMeta = memEntry?.metadata ?: readMetadata(metaFile)
+            val remote = existingMeta?.takeIf { it.source == LogoSource.REMOTE && diskBitmap != null }
             val meta = LogoMetadata(
-                source = LogoSource.PROCEDURAL_NOT_FOUND,
-                createdAtMs = createdAtMs,
+                source = remote?.source ?: LogoSource.PROCEDURAL_NOT_FOUND,
+                createdAtMs = existingMeta?.createdAtMs ?: now,
                 lastAccessedAtMs = now,
                 expiresAtMs = expiresAtMs,
-                sourceUrl = null,
+                sourceUrl = remote?.sourceUrl,
+                artworkId = existingMeta?.artworkId?.takeIf { diskBitmap != null } ?: UUID.randomUUID().toString(),
             )
             persistMetadata(meta, metaFile)
-            memoryCache.put(
-                memKey,
-                MemoryEntry(
-                    bitmap = bitmap,
-                    source = LogoSource.PROCEDURAL_NOT_FOUND,
-                    createdAtMs = createdAtMs,
-                    expiresAtMs = expiresAtMs,
-                    sourceUrl = null,
-                ),
-            )
+            memoryCache.put(memKey, MemoryEntry(bitmap, meta, writtenStamp))
             memoryCache.remove(grayscaleMemoryKey(memKey))
             enforceDiskLruLocked()
         }
@@ -388,6 +402,7 @@ class ProviderLogoCache(
      */
     fun clearCache() {
         synchronized(lock) {
+            generation++
             val prefix = "${cacheDir.absolutePath}::"
             memoryCache.snapshot().keys
                 .filter { it.startsWith(prefix) }
@@ -424,10 +439,13 @@ class ProviderLogoCache(
             return
         }
 
+        val memory = memoryCache.snapshot()
         val sorted = pngFiles.map { pngFile ->
             val baseName = pngFile.name.removeSuffix(".png")
             val metaFile = File(cacheDir, "$baseName.meta")
-            val lastAccessedAtMs = readMetadata(metaFile)?.lastAccessedAtMs ?: pngFile.lastModified()
+            val key = memoryKey(baseName)
+            val meta = (memory[key] ?: memory[grayscaleMemoryKey(key)])?.metadata ?: readMetadata(metaFile)
+            val lastAccessedAtMs = meta?.lastAccessedAtMs ?: pngFile.lastModified()
             DiskEntry(
                 baseName = baseName,
                 pngFile = pngFile,
@@ -470,20 +488,39 @@ class ProviderLogoCache(
         LogoSource.PROCEDURAL -> true
     }
 
-    private fun persistPng(bitmap: Bitmap, targetFile: File) {
-        if (!cacheDir.exists() && !cacheDir.mkdirs()) return
+    private fun touchAccess(meta: LogoMetadata, now: Long, file: File) {
+        meta.lastAccessedAtMs = now
+        if (now - meta.lastPersistedAccessAtMs !in 0 until ACCESS_WRITE_INTERVAL_MS) {
+            persistMetadata(meta, file)
+        }
+    }
+
+    private fun persistPng(bitmap: Bitmap, targetFile: File): String? {
+        if (!cacheDir.exists() && !cacheDir.mkdirs()) return null
         val tmpFile = File(cacheDir, "${targetFile.name}.tmp")
-        try {
+        return try {
             FileOutputStream(tmpFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            if (targetFile.exists()) {
-                targetFile.delete()
+            if (tmpFile.renameTo(targetFile)) pngStamp(targetFile)
+            else {
+                tmpFile.delete()
+                null
             }
-            tmpFile.renameTo(targetFile)
         } catch (_: Exception) {
             tmpFile.delete()
+            null
         }
+    }
+
+    // Include the file identity so a committed PNG can be recognized before its metadata is replaced.
+    private fun pngStamp(file: File): String? = try {
+        val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        if (attrs.isRegularFile) {
+            "${attrs.fileKey()}:${attrs.lastModifiedTime().to(TimeUnit.NANOSECONDS)}:${attrs.size()}"
+        } else null
+    } catch (_: IOException) {
+        null
     }
 
     private fun persistMetadata(meta: LogoMetadata, targetFile: File) {
@@ -494,6 +531,7 @@ class ProviderLogoCache(
             setProperty(PROP_CREATED_AT_MS, meta.createdAtMs.toString())
             setProperty(PROP_LAST_ACCESSED_AT_MS, meta.lastAccessedAtMs.toString())
             setProperty(PROP_EXPIRES_AT_MS, meta.expiresAtMs.toString())
+            setProperty(PROP_ARTWORK_ID, meta.artworkId)
             if (!meta.sourceUrl.isNullOrBlank()) {
                 setProperty(PROP_SOURCE_URL, meta.sourceUrl)
             }
@@ -502,10 +540,11 @@ class ProviderLogoCache(
             FileOutputStream(tmpFile).use { out ->
                 props.store(out, null)
             }
-            if (targetFile.exists()) {
-                targetFile.delete()
+            if (tmpFile.renameTo(targetFile)) {
+                meta.lastPersistedAccessAtMs = meta.lastAccessedAtMs
+            } else {
+                tmpFile.delete()
             }
-            tmpFile.renameTo(targetFile)
         } catch (_: Exception) {
             tmpFile.delete()
         }
@@ -529,6 +568,7 @@ class ProviderLogoCache(
                 lastAccessedAtMs = lastAccessedAtMs,
                 expiresAtMs = expiresAtMs,
                 sourceUrl = sourceUrl,
+                artworkId = props.getProperty(PROP_ARTWORK_ID) ?: existingArtworkId(createdAtMs, source),
             )
         } catch (_: Exception) {
             null
@@ -537,19 +577,23 @@ class ProviderLogoCache(
 
     private data class MemoryEntry(
         val bitmap: Bitmap,
-        val source: LogoSource,
-        val createdAtMs: Long,
-        val expiresAtMs: Long,
-        val sourceUrl: String?,
+        val metadata: LogoMetadata,
+        val pngStamp: String?,
     )
+
+    private fun existingArtworkId(createdAtMs: Long, source: LogoSource): String =
+        "$createdAtMs-${source == LogoSource.REMOTE}"
 
     private data class LogoMetadata(
         val source: LogoSource,
         val createdAtMs: Long,
-        val lastAccessedAtMs: Long,
+        var lastAccessedAtMs: Long,
         val expiresAtMs: Long,
         val sourceUrl: String?,
-    )
+        val artworkId: String = UUID.randomUUID().toString(),
+    ) {
+        var lastPersistedAccessAtMs: Long = lastAccessedAtMs
+    }
 
     private data class DiskEntry(
         val baseName: String,
@@ -572,8 +616,14 @@ class ProviderLogoCache(
         private const val PROP_LAST_ACCESSED_AT_MS = "lastAccessedAtMs"
         private const val PROP_EXPIRES_AT_MS = "expiresAtMs"
         private const val PROP_SOURCE_URL = "sourceUrl"
+        private const val PROP_ARTWORK_ID = "artworkId"
+        private const val ACCESS_WRITE_INTERVAL_MS = 15L * 60 * 1000
+        private const val MAX_MEMORY_BYTES = 4 * 1024 * 1024
 
         private val lock = Any()
-        private val memoryCache = LruCache<String, MemoryEntry>(16)
+        private var generation: Long = 0
+        private val memoryCache = object : LruCache<String, MemoryEntry>(MAX_MEMORY_BYTES) {
+            override fun sizeOf(key: String, value: MemoryEntry): Int = value.bitmap.allocationByteCount
+        }
     }
 }

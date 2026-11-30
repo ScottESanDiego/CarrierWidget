@@ -32,13 +32,18 @@ internal fun mobileNetworkTypeLabel(networkType: Int): String? = when (networkTy
 
 /** Refreshes the snapshot when the default data subscription changes radio technology. */
 internal class MobileNetworkTypeObserver {
-    private var manager: TelephonyManager? = null
-    @Volatile private var listener: TelephonyCallback? = null
+    private data class Registration(
+        val subscriptionId: Int,
+        val manager: TelephonyManager,
+        val callback: TelephonyCallback,
+    )
+    @Volatile private var registration: Registration? = null
 
+    @Synchronized
     fun register(context: Context, onChanged: () -> Unit) {
         try {
             val subId = SubscriptionManager.getDefaultDataSubscriptionId()
-            if (manager?.subscriptionId == subId && listener != null) return
+            if (registration?.subscriptionId == subId) return
             unregister()
             if (!SubscriptionManager.isValidSubscriptionId(subId)) return
             val base = context.getSystemService(TelephonyManager::class.java) ?: return
@@ -47,29 +52,26 @@ internal class MobileNetworkTypeObserver {
                 private var previousType: Int? = null
 
                 override fun onDataConnectionStateChanged(state: Int, networkType: Int) {
-                    if (listener !== this) return
+                    if (registration?.callback !== this) return
                     val previous = previousType
                     previousType = networkType
                     if (previous != null && previous != networkType) onChanged()
                 }
             }
-            listener = callback
+            registration = Registration(subId, telephony, callback)
             telephony.registerTelephonyCallback(context.mainExecutor, callback)
-            manager = telephony
         } catch (e: RuntimeException) {
-            listener = null
+            unregister()
             Log.w("AndroidAppbuild", "Could not observe mobile network type", e)
         }
     }
 
+    @Synchronized
     fun unregister() {
-        val callback = listener
-        val telephony = manager
-        listener = null
-        manager = null
-        if (callback == null || telephony == null) return
+        val bound = registration ?: return
+        registration = null
         try {
-            telephony.unregisterTelephonyCallback(callback)
+            bound.manager.unregisterTelephonyCallback(bound.callback)
         } catch (e: RuntimeException) {
             Log.w("AndroidAppbuild", "Could not unregister the mobile network type listener", e)
         }

@@ -12,7 +12,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,9 +25,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import com.example.androidappbuild.logo.LogoFetchResult
+import com.example.androidappbuild.logo.LogoUpgradeCoordinator
 import com.example.androidappbuild.logo.ProviderLogoCache
-import com.example.androidappbuild.logo.RemoteCarrierLogoFetcher
 import com.example.androidappbuild.network.CarrierDirectory
 import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.network.MobileNetworkTypeObserver
@@ -34,11 +36,13 @@ import com.example.androidappbuild.network.WifiChannelInfo
 import com.example.androidappbuild.network.WifiLinkInfo
 import com.example.androidappbuild.network.WifiLinkState
 import com.example.androidappbuild.network.WifiStatus
+import com.example.androidappbuild.network.displayLabel
 import com.example.androidappbuild.ui.WidgetPreviewScreen
 import com.example.androidappbuild.ui.WidgetPreviewUiState
 import com.example.androidappbuild.ui.forCarrierPreview
 import com.example.androidappbuild.ui.theme.AndroidAppbuildTheme
 import com.example.androidappbuild.widget.CarrierWidgetProvider
+import com.example.androidappbuild.widget.WidgetNetworkMonitor
 import com.example.androidappbuild.widget.WidgetPreferences
 import com.example.androidappbuild.widget.WidgetRefreshScheduler
 import java.util.concurrent.Executors
@@ -49,7 +53,8 @@ import java.util.concurrent.Executors
  */
 class MainActivity : ComponentActivity() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private val remoteFetchExecutor = Executors.newCachedThreadPool()
+    private val previewHandler = Handler(Looper.getMainLooper())
+    private val refreshAfterNetworkChange = Runnable { refreshState(statusNote = null) }
     private lateinit var repository: NetworkInfoRepository
     private lateinit var logoCache: ProviderLogoCache
     private lateinit var widgetPreferences: WidgetPreferences
@@ -58,6 +63,9 @@ class MainActivity : ComponentActivity() {
     private var cellularNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private val mobileNetworkTypeObserver = MobileNetworkTypeObserver()
     private var statusReceiver: BroadcastReceiver? = null
+    private var previewStarted = false
+    private var snapshotPending = false
+    @Volatile private var refreshGeneration = 0
 
     private var selectedPreset: CarrierIdentity? = null
     private var isRandomSelection: Boolean = false
@@ -101,19 +109,28 @@ class MainActivity : ComponentActivity() {
         isGrayscaleIcon = initialSettings.isGrayscaleIcon
         useSimProviderForIcon = initialSettings.useSimProviderForIcon
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val isSavedRandom = savedInstanceState?.getBoolean(STATE_RANDOM_SELECTION) == true
+        val savedPresetKey = savedInstanceState?.getString(STATE_PRESET_KEY)
+        val savedPresetPool = if (isSavedRandom) RANDOM_CARRIER_POOL else PRESETS.filterNotNull()
+        selectedPreset = savedPresetPool.firstOrNull { previewKey(it) == savedPresetKey }
+        isRandomSelection = isSavedRandom && selectedPreset != null
+        simulateMlo = savedInstanceState?.getBoolean(STATE_SIMULATE_MLO) == true
 
         // Seed immediate synchronous state so first Compose frame renders without flicker.
-        val initialCarrier = CarrierIdentity(displayName = "")
-        val initialLogo = logoCache.getImmediate(initialCarrier, grayscale = isGrayscaleIcon)
+        val initialSnapshot = NetworkSnapshot(CarrierIdentity.noService(), WifiStatus(connected = false))
+            .forCarrierPreview(selectedPreset)
+        val initialLogo = logoCache.getImmediate(initialSnapshot.carrier, grayscale = isGrayscaleIcon)
         uiState = WidgetPreviewUiState(
-            snapshot = NetworkSnapshot(initialCarrier, WifiStatus(connected = false)),
+            snapshot = initialSnapshot,
             logoBitmap = initialLogo.bitmap,
             logoCacheKey = initialLogo.cacheKey,
             logoFromCache = initialLogo.fromCache,
             logoSource = initialLogo.source,
             cacheExpiresAtMs = initialLogo.expiresAtMs,
-            isFetchingRemoteLogo = initialLogo.needsRemoteRefresh,
             cacheStats = logoCache.getStats(),
+            selectedPreset = selectedPreset,
+            isRandomSelection = isRandomSelection,
+            simulateMlo = simulateMlo,
             isGrayscaleIcon = isGrayscaleIcon,
             useSimProviderForIcon = useSimProviderForIcon,
             hasFineLocation = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION),
@@ -140,11 +157,9 @@ class MainActivity : ComponentActivity() {
                         isGrayscaleIcon = enabled
                         widgetPreferences.isGrayscaleIcon = enabled
                         refreshState(
-                            statusNote = if (enabled) {
-                                "Switched network icon to greyscale"
-                            } else {
-                                "Switched network icon to full color"
-                            },
+                            statusNote = getString(
+                                if (enabled) R.string.widget_switched_grayscale else R.string.widget_switched_full_color,
+                            ),
                         )
                         CarrierWidgetProvider.refreshAllWidgets(this)
                     },
@@ -152,21 +167,19 @@ class MainActivity : ComponentActivity() {
                         useSimProviderForIcon = enabled
                         widgetPreferences.useSimProviderForIcon = enabled
                         refreshState(
-                            statusNote = if (enabled) {
-                                "Using SIM provider for widget icon"
-                            } else {
-                                "Using current cell network for widget icon"
-                            },
+                            statusNote = getString(
+                                if (enabled) R.string.widget_using_sim_icon else R.string.widget_using_network_icon,
+                            ),
                         )
                         CarrierWidgetProvider.refreshAllWidgets(this)
                     },
                     onRefresh = {
-                        refreshState(statusNote = "Refreshed widget and preview")
+                        refreshState(statusNote = getString(R.string.widget_refreshed))
                         CarrierWidgetProvider.refreshAllWidgets(this)
                     },
                     onClearCache = {
                         logoCache.clearCache()
-                        refreshState(statusNote = "Cleared logo cache and regenerated")
+                        refreshState(statusNote = getString(R.string.widget_cache_cleared))
                         CarrierWidgetProvider.refreshAllWidgets(this)
                     },
                     onPinWidget = ::requestPinWidget,
@@ -188,13 +201,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        registerLiveNetworkListener()
-        mobileNetworkTypeObserver.register(this) { refreshState(statusNote = null) }
+        previewStarted = true
         registerStatusReceiver()
+        registerLiveNetworkListener()
+        mobileNetworkTypeObserver.register(this) { requestLiveRefresh() }
         refreshState(statusNote = null)
     }
 
     override fun onStop() {
+        previewStarted = false
+        snapshotPending = false
+        refreshGeneration++
+        previewHandler.removeCallbacksAndMessages(null)
         unregisterStatusReceiver()
         unregisterLiveNetworkListener()
         mobileNetworkTypeObserver.unregister()
@@ -203,8 +221,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         ioExecutor.shutdownNow()
-        remoteFetchExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        selectedPreset?.let { outState.putString(STATE_PRESET_KEY, previewKey(it)) }
+        outState.putBoolean(STATE_RANDOM_SELECTION, isRandomSelection)
+        outState.putBoolean(STATE_SIMULATE_MLO, simulateMlo)
     }
 
     private fun pickRandomProvider() {
@@ -215,23 +239,28 @@ class MainActivity : ComponentActivity() {
         val picked = (candidates.ifEmpty { RANDOM_CARRIER_POOL }).random()
         selectedPreset = picked
         isRandomSelection = true
-        refreshState(statusNote = "Random provider: ${picked.displayName}")
+        refreshState(statusNote = getString(R.string.preview_random_provider, picked.displayLabel(this)))
     }
 
     private fun refreshState(statusNote: String?) {
+        if (!previewStarted || isFinishing) return
+        val generation = ++refreshGeneration
+        snapshotPending = true
         val preset = selectedPreset
         val randomSelection = isRandomSelection
         val mloSimulated = simulateMlo
         val grayscale = isGrayscaleIcon
         val useSimProvider = useSimProviderForIcon
         ioExecutor.execute {
+            if (refreshGeneration != generation) return@execute
             val liveSnapshot = repository.getNetworkSnapshotBlocking()
+            if (refreshGeneration != generation) return@execute
             val baseSnapshot = liveSnapshot.forCarrierPreview(preset)
             val displaySnapshot = if (mloSimulated) {
                 baseSnapshot.copy(
                     wifi = WifiStatus(
                         connected = true,
-                        ssid = liveSnapshot.wifi.ssid ?: "HomeWiFi7",
+                        ssid = liveSnapshot.wifi.ssid ?: getString(R.string.preview_simulated_ssid),
                         frequencyMhz = 5180,
                         channelInfo = WifiChannelInfo(36, "5 GHz"),
                         mloLinks = listOf(
@@ -264,25 +293,17 @@ class MainActivity : ComponentActivity() {
             }
             val logoCarrier = displaySnapshot.iconCarrier(useSimProvider)
             val immediate = logoCache.getImmediate(logoCarrier, grayscale = grayscale)
-            val shouldFetchRemote = immediate.needsRemoteRefresh &&
-                logoCarrier.hasCellularService &&
-                !logoCarrier.isAirplaneMode
             val fineGranted = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
             val bgGranted = hasBackgroundPermission()
             val immediateStats = logoCache.getStats()
+            if (refreshGeneration != generation) return@execute
+            val isFetchingRemoteLogo = LogoUpgradeCoordinator.request(this, logoCarrier, immediate)
 
             runOnUiThread {
-                if (
-                    isDestroyed ||
-                    isFinishing ||
-                    selectedPreset != preset ||
-                    isRandomSelection != randomSelection ||
-                    simulateMlo != mloSimulated ||
-                    isGrayscaleIcon != grayscale ||
-                    useSimProviderForIcon != useSimProvider
-                ) {
+                if (refreshGeneration != generation || !previewStarted || isFinishing) {
                     return@runOnUiThread
                 }
+                snapshotPending = false
                 uiState = WidgetPreviewUiState(
                     snapshot = displaySnapshot,
                     logoBitmap = immediate.bitmap,
@@ -290,7 +311,7 @@ class MainActivity : ComponentActivity() {
                     logoFromCache = immediate.fromCache,
                     logoSource = immediate.source,
                     cacheExpiresAtMs = immediate.expiresAtMs,
-                    isFetchingRemoteLogo = shouldFetchRemote,
+                    isFetchingRemoteLogo = isFetchingRemoteLogo,
                     cacheStats = immediateStats,
                     selectedPreset = preset,
                     isRandomSelection = randomSelection,
@@ -302,92 +323,6 @@ class MainActivity : ComponentActivity() {
                     statusMessage = statusNote,
                 )
             }
-
-            if (shouldFetchRemote) {
-                remoteFetchExecutor.execute {
-                    fetchAndUpgradeLogo(logoCarrier, immediate.cacheKey, preset, grayscale, useSimProvider)
-                }
-            }
-        }
-    }
-
-    private fun fetchAndUpgradeLogo(
-        logoCarrier: CarrierIdentity,
-        requestedCacheKey: String,
-        preset: CarrierIdentity?,
-        grayscale: Boolean,
-        useSimProvider: Boolean,
-    ) {
-        when (val result = RemoteCarrierLogoFetcher().fetchLogo(logoCarrier)) {
-            is LogoFetchResult.Success -> {
-                val upgraded = logoCache.storeRemoteLogo(
-                    carrier = logoCarrier,
-                    rawBitmap = result.bitmap,
-                    sourceUrl = result.sourceUrl,
-                    grayscale = grayscale,
-                )
-                val updatedStats = logoCache.getStats()
-                runOnUiThread {
-                    if (
-                        !isDestroyed &&
-                        !isFinishing &&
-                        selectedPreset == preset &&
-                        uiState?.logoCacheKey == requestedCacheKey &&
-                        isGrayscaleIcon == grayscale &&
-                        useSimProviderForIcon == useSimProvider
-                    ) {
-                        uiState = uiState?.copy(
-                            logoBitmap = upgraded.bitmap,
-                            logoCacheKey = upgraded.cacheKey,
-                            logoFromCache = upgraded.fromCache,
-                            logoSource = upgraded.source,
-                            cacheExpiresAtMs = upgraded.expiresAtMs,
-                            isFetchingRemoteLogo = false,
-                            cacheStats = updatedStats,
-                        )
-                    }
-                }
-                CarrierWidgetProvider.refreshAllWidgets(this)
-            }
-            LogoFetchResult.NotFound -> {
-                logoCache.markRemoteNotFound(logoCarrier)
-                val updated = logoCache.getImmediate(logoCarrier, grayscale = grayscale)
-                val updatedStats = logoCache.getStats()
-                runOnUiThread {
-                    if (
-                        !isDestroyed &&
-                        !isFinishing &&
-                        selectedPreset == preset &&
-                        uiState?.logoCacheKey == requestedCacheKey &&
-                        isGrayscaleIcon == grayscale &&
-                        useSimProviderForIcon == useSimProvider
-                    ) {
-                        uiState = uiState?.copy(
-                            logoBitmap = updated.bitmap,
-                            logoCacheKey = updated.cacheKey,
-                            logoFromCache = updated.fromCache,
-                            logoSource = updated.source,
-                            cacheExpiresAtMs = updated.expiresAtMs,
-                            isFetchingRemoteLogo = false,
-                            cacheStats = updatedStats,
-                        )
-                    }
-                }
-            }
-            is LogoFetchResult.NetworkError -> {
-                runOnUiThread {
-                    if (
-                        !isDestroyed &&
-                        !isFinishing &&
-                        selectedPreset == preset &&
-                        uiState?.logoCacheKey == requestedCacheKey &&
-                        isGrayscaleIcon == grayscale &&
-                        useSimProviderForIcon == useSimProvider
-                    ) {
-                        uiState = uiState?.copy(isFetchingRemoteLogo = false)
-                    }
-                }
-            }
         }
     }
 
@@ -396,10 +331,10 @@ class MainActivity : ComponentActivity() {
         val provider = ComponentName(this, CarrierWidgetProvider::class.java)
         if (appWidgetManager.isRequestPinAppWidgetSupported) {
             appWidgetManager.requestPinAppWidget(provider, null, null)
-            uiState = uiState?.copy(statusMessage = "Requested launcher to pin Carrier Widget")
+            uiState = uiState?.copy(statusMessage = getString(R.string.widget_pin_requested))
         } else {
             uiState = uiState?.copy(
-                statusMessage = "Long-press your home screen -> Widgets -> Carrier Widget",
+                statusMessage = getString(R.string.widget_pin_instructions),
             )
         }
     }
@@ -409,14 +344,26 @@ class MainActivity : ComponentActivity() {
         if (wifiNetworkCallback == null) {
             val wifiRequest = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
             val wifiCb = object : ConnectivityManager.NetworkCallback(
                 ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO,
             ) {
-                override fun onAvailable(network: Network) = onLiveNetworkEvent("Wi-Fi onAvailable")
-                override fun onLost(network: Network) = onLiveNetworkEvent("Wi-Fi onLost")
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
-                    onLiveNetworkEvent("Wi-Fi onCapabilitiesChanged")
+                private val signatures = mutableMapOf<Network, String?>()
+
+                override fun onAvailable(network: Network) = requestLiveRefresh()
+
+                override fun onLost(network: Network) {
+                    signatures.remove(network)
+                    requestLiveRefresh()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    val signature = WidgetNetworkMonitor.wifiCapabilitiesSignature(capabilities.transportInfo as? WifiInfo)
+                    if (signatures.containsKey(network) && signatures[network] == signature) return
+                    signatures[network] = signature
+                    requestLiveRefresh()
+                }
             }
             try {
                 cm.registerNetworkCallback(wifiRequest, wifiCb)
@@ -430,12 +377,22 @@ class MainActivity : ComponentActivity() {
         if (cellularNetworkCallback == null) {
             val cellRequest = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
             val cellCb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = onLiveNetworkEvent("Cellular onAvailable")
-                override fun onLost(network: Network) = onLiveNetworkEvent("Cellular onLost")
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
-                    onLiveNetworkEvent("Cellular onCapabilitiesChanged")
+                private val validation = mutableMapOf<Network, Boolean>()
+
+                override fun onAvailable(network: Network) = requestLiveRefresh()
+
+                override fun onLost(network: Network) {
+                    validation.remove(network)
+                    requestLiveRefresh()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if (validation.put(network, validated) != validated) requestLiveRefresh()
+                }
             }
             try {
                 cm.registerNetworkCallback(cellRequest, cellCb)
@@ -447,10 +404,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun onLiveNetworkEvent(event: String) {
-        Log.d(TAG, "MainActivity: $event")
-        refreshState(statusNote = null)
-        WidgetRefreshScheduler.scheduleDebouncedRefresh(this)
+    private fun requestLiveRefresh() {
+        previewHandler.post {
+            if (!previewStarted) return@post
+            previewHandler.removeCallbacks(refreshAfterNetworkChange)
+            previewHandler.postDelayed(refreshAfterNetworkChange, PREVIEW_REFRESH_DEBOUNCE_MS)
+        }
     }
 
     private fun unregisterLiveNetworkListener() {
@@ -479,13 +438,19 @@ class MainActivity : ComponentActivity() {
         if (statusReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_AIRPLANE_MODE_CHANGED) {
-                    val enabled = intent.getBooleanExtra("state", false)
-                    Log.d(TAG, "MainActivity: airplane mode changed (enabled=$enabled)")
-                    refreshState(statusNote = null)
-                    WidgetRefreshScheduler.scheduleDebouncedRefresh(this@MainActivity)
-                } else if (intent.action == CarrierDirectory.ACTION_UPDATED) {
-                    refreshState(statusNote = null)
+                when (intent.action) {
+                    Intent.ACTION_AIRPLANE_MODE_CHANGED -> {
+                        val enabled = intent.getBooleanExtra("state", false)
+                        Log.d(TAG, "MainActivity: airplane mode changed (enabled=$enabled)")
+                        previewHandler.removeCallbacks(refreshAfterNetworkChange)
+                        refreshState(statusNote = null)
+                        WidgetRefreshScheduler.scheduleDebouncedRefresh(this@MainActivity)
+                    }
+                    CarrierDirectory.ACTION_UPDATED -> requestLiveRefresh()
+                    LogoUpgradeCoordinator.ACTION_COMPLETED -> {
+                        val cacheKey = intent.getStringExtra(LogoUpgradeCoordinator.EXTRA_CACHE_KEY) ?: return
+                        if (snapshotPending || cacheKey == uiState?.logoCacheKey) requestLiveRefresh()
+                    }
                 }
             }
         }
@@ -494,6 +459,7 @@ class MainActivity : ComponentActivity() {
                 receiver,
                 IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED).apply {
                     addAction(CarrierDirectory.ACTION_UPDATED)
+                    addAction(LogoUpgradeCoordinator.ACTION_COMPLETED)
                 },
                 Context.RECEIVER_NOT_EXPORTED,
             )
@@ -521,55 +487,65 @@ class MainActivity : ComponentActivity() {
     private fun hasBackgroundPermission(): Boolean =
         hasPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
 
+    private fun previewKey(carrier: CarrierIdentity): String = when {
+        carrier.isAirplaneMode -> "airplane"
+        !carrier.hasCellularService -> "no_service"
+        else -> "${carrier.mccMnc}:${carrier.displayName}"
+    }
+
     companion object {
         private const val TAG = "AndroidAppbuild"
+        private const val PREVIEW_REFRESH_DEBOUNCE_MS = 200L
+        private const val STATE_PRESET_KEY = "preview_preset_key"
+        private const val STATE_RANDOM_SELECTION = "preview_random_selection"
+        private const val STATE_SIMULATE_MLO = "preview_simulate_mlo"
 
         private val PRESETS: List<CarrierIdentity?> = listOf(
             null,
-            CarrierIdentity("T-Mobile", "310", "260", false, "US"),
-            CarrierIdentity("NTT DOCOMO", "440", "10", true, "JP"),
-            CarrierIdentity("Swisscom", "228", "01", true, "CH"),
-            CarrierIdentity("Vodafone", "234", "15", true, "GB"),
-            CarrierIdentity("Orange", "208", "01", true, "FR"),
-            CarrierIdentity("Telstra", "505", "01", true, "AU"),
-            CarrierIdentity("Acme Wireless", "999", "99", true, "XX"),
-            CarrierIdentity("No Service", hasCellularService = false, isAirplaneMode = false),
-            CarrierIdentity("Airplane Mode", hasCellularService = false, isAirplaneMode = true),
+            CarrierIdentity(displayName = "T-Mobile", mcc = "310", mnc = "260", countryIso = "US"),
+            CarrierIdentity(displayName = "NTT DOCOMO", mcc = "440", mnc = "10", countryIso = "JP"),
+            CarrierIdentity(displayName = "Swisscom", mcc = "228", mnc = "01", countryIso = "CH"),
+            CarrierIdentity(displayName = "Vodafone", mcc = "234", mnc = "15", countryIso = "GB"),
+            CarrierIdentity(displayName = "Orange", mcc = "208", mnc = "01", countryIso = "FR"),
+            CarrierIdentity(displayName = "Telstra", mcc = "505", mnc = "01", countryIso = "AU"),
+            CarrierIdentity(displayName = "Acme Wireless", mcc = "999", mnc = "99", countryIso = "XX"),
+            CarrierIdentity.noService(),
+            CarrierIdentity.airplaneMode(),
         )
 
         private val RANDOM_CARRIER_POOL: List<CarrierIdentity> = listOf(
-            CarrierIdentity("Verizon", "311", "480", false, "US"),
-            CarrierIdentity("AT&T", "310", "410", false, "US"),
-            CarrierIdentity("Google Fi", "310", "260", false, "US"),
-            CarrierIdentity("Mint Mobile", "310", "240", false, "US"),
-            CarrierIdentity("T-Mobile", "310", "260", false, "US"),
-            CarrierIdentity("Deutsche Telekom", "262", "01", true, "DE"),
-            CarrierIdentity("NTT DOCOMO", "440", "10", true, "JP"),
-            CarrierIdentity("SoftBank", "440", "20", true, "JP"),
-            CarrierIdentity("KDDI", "440", "50", true, "JP"),
-            CarrierIdentity("Swisscom", "228", "01", true, "CH"),
-            CarrierIdentity("Vodafone", "234", "15", true, "GB"),
-            CarrierIdentity("O2 UK", "234", "10", true, "GB"),
-            CarrierIdentity("EE", "234", "30", true, "GB"),
-            CarrierIdentity("Three UK", "234", "20", true, "GB"),
-            CarrierIdentity("Orange", "208", "01", true, "FR"),
-            CarrierIdentity("SFR", "208", "10", true, "FR"),
-            CarrierIdentity("Bouygues Telecom", "208", "20", true, "FR"),
-            CarrierIdentity("Telstra", "505", "01", true, "AU"),
-            CarrierIdentity("Optus", "505", "02", true, "AU"),
-            CarrierIdentity("Singtel", "525", "01", true, "SG"),
-            CarrierIdentity("SK Telecom", "450", "05", true, "KR"),
-            CarrierIdentity("Rogers", "302", "720", true, "CA"),
-            CarrierIdentity("Bell", "302", "610", true, "CA"),
-            CarrierIdentity("Telus", "302", "220", true, "CA"),
-            CarrierIdentity("Movistar", "214", "07", true, "ES"),
-            CarrierIdentity("TIM", "222", "01", true, "IT"),
-            CarrierIdentity("KPN", "204", "08", true, "NL"),
-            CarrierIdentity("Telenor", "242", "01", true, "NO"),
-            CarrierIdentity("Telia", "240", "01", true, "SE"),
-            CarrierIdentity("Airtel", "404", "10", true, "IN"),
-            CarrierIdentity("Jio", "405", "854", true, "IN"),
-            CarrierIdentity("Acme Wireless", "999", "99", true, "XX"),
+            CarrierIdentity(displayName = "Verizon", mcc = "311", mnc = "480", countryIso = "US"),
+            CarrierIdentity(displayName = "AT&T", mcc = "310", mnc = "410", countryIso = "US"),
+            CarrierIdentity(displayName = "Google Fi", mcc = "310", mnc = "260", countryIso = "US"),
+            CarrierIdentity(displayName = "Mint Mobile", mcc = "310", mnc = "240", countryIso = "US"),
+            CarrierIdentity(displayName = "T-Mobile", mcc = "310", mnc = "260", countryIso = "US"),
+            CarrierIdentity(displayName = "Deutsche Telekom", mcc = "262", mnc = "01", countryIso = "DE"),
+            CarrierIdentity(displayName = "NTT DOCOMO", mcc = "440", mnc = "10", countryIso = "JP"),
+            CarrierIdentity(displayName = "SoftBank", mcc = "440", mnc = "20", countryIso = "JP"),
+            CarrierIdentity(displayName = "KDDI", mcc = "440", mnc = "50", countryIso = "JP"),
+            CarrierIdentity(displayName = "Swisscom", mcc = "228", mnc = "01", countryIso = "CH"),
+            CarrierIdentity(displayName = "Vodafone", mcc = "234", mnc = "15", countryIso = "GB"),
+            CarrierIdentity(displayName = "O2 UK", mcc = "234", mnc = "10", countryIso = "GB"),
+            CarrierIdentity(displayName = "EE", mcc = "234", mnc = "30", countryIso = "GB"),
+            CarrierIdentity(displayName = "Three UK", mcc = "234", mnc = "20", countryIso = "GB"),
+            CarrierIdentity(displayName = "Orange", mcc = "208", mnc = "01", countryIso = "FR"),
+            CarrierIdentity(displayName = "SFR", mcc = "208", mnc = "10", countryIso = "FR"),
+            CarrierIdentity(displayName = "Bouygues Telecom", mcc = "208", mnc = "20", countryIso = "FR"),
+            CarrierIdentity(displayName = "Telstra", mcc = "505", mnc = "01", countryIso = "AU"),
+            CarrierIdentity(displayName = "Optus", mcc = "505", mnc = "02", countryIso = "AU"),
+            CarrierIdentity(displayName = "Singtel", mcc = "525", mnc = "01", countryIso = "SG"),
+            CarrierIdentity(displayName = "SK Telecom", mcc = "450", mnc = "05", countryIso = "KR"),
+            CarrierIdentity(displayName = "Rogers", mcc = "302", mnc = "720", countryIso = "CA"),
+            CarrierIdentity(displayName = "Bell", mcc = "302", mnc = "610", countryIso = "CA"),
+            CarrierIdentity(displayName = "Telus", mcc = "302", mnc = "220", countryIso = "CA"),
+            CarrierIdentity(displayName = "Movistar", mcc = "214", mnc = "07", countryIso = "ES"),
+            CarrierIdentity(displayName = "TIM", mcc = "222", mnc = "01", countryIso = "IT"),
+            CarrierIdentity(displayName = "KPN", mcc = "204", mnc = "08", countryIso = "NL"),
+            CarrierIdentity(displayName = "Telenor", mcc = "242", mnc = "01", countryIso = "NO"),
+            CarrierIdentity(displayName = "Telia", mcc = "240", mnc = "01", countryIso = "SE"),
+            CarrierIdentity(displayName = "Airtel", mcc = "404", mnc = "10", countryIso = "IN"),
+            CarrierIdentity(displayName = "Jio", mcc = "405", mnc = "854", countryIso = "IN"),
+            CarrierIdentity(displayName = "Acme Wireless", mcc = "999", mnc = "99", countryIso = "XX"),
         )
     }
 }

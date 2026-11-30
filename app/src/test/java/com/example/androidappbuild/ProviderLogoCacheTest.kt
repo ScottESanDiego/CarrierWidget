@@ -23,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.Properties
 import kotlin.math.abs
 
 /**
@@ -290,6 +291,65 @@ class ProviderLogoCacheTest {
         val stats = lruCache.getStats()
         assertEquals(3, stats.entryCount)
         assertEquals(3, stats.maxEntries)
+    }
+
+    @Test
+    fun `expiry checks and frequent cache hits do not write cache metadata`() {
+        var now = 1_000L
+        val timedCache = ProviderLogoCache(context, clock = { now })
+        val carrier = CarrierIdentity("Carrier One")
+        timedCache.markRemoteNotFound(carrier)
+        val cached = timedCache.getImmediate(carrier)
+        val sidecar = metaFileFor(cached.diskFile)
+        fun lastAccessed() = sidecar.inputStream().use {
+            Properties().apply { load(it) }.getProperty("lastAccessedAtMs").toLong()
+        }
+
+        now += 60_000L
+        assertFalse(timedCache.needsRemoteRefresh(cached.cacheKey))
+        timedCache.getImmediate(carrier)
+        timedCache.getImmediate(carrier, grayscale = true)
+        assertEquals(1_000L, lastAccessed())
+
+        now += HOUR_MS
+        assertFalse(timedCache.needsRemoteRefresh(cached.cacheKey))
+        assertEquals(1_000L, lastAccessed())
+        timedCache.getImmediate(carrier, grayscale = true)
+        assertEquals(now, lastAccessed())
+    }
+
+    @Test
+    fun `clearing the cache invalidates writes from an already running download`() {
+        val carrier = CarrierIdentity("Carrier One")
+        val oldGeneration = cache.cacheGeneration()
+        cache.clearCache()
+
+        assertFalse(cache.applyIfCurrent(oldGeneration) { cache.markRemoteNotFound(carrier) })
+        assertEquals(0, cache.getStats().entryCount)
+        assertTrue(cache.applyIfCurrent(cache.cacheGeneration()) { cache.markRemoteNotFound(carrier) })
+        assertEquals(1, cache.getStats().entryCount)
+    }
+
+    @Test
+    fun `negative refresh retains earlier official artwork and retries after fallback TTL`() {
+        var now = 1_000L
+        val timedCache = ProviderLogoCache(context, clock = { now }, remoteTtlMs = 100L, fallbackTtlMs = 10L)
+        val carrier = CarrierIdentity("Carrier One")
+        val raw = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        raw.eraseColor(Color.RED)
+        val remote = timedCache.storeRemoteLogo(carrier, raw, "https://example.test/logo.png")
+        now += 100L
+        assertTrue(timedCache.needsRemoteRefresh(remote.cacheKey))
+        timedCache.markRemoteNotFound(carrier)
+        val retained = timedCache.getImmediate(carrier)
+
+        assertEquals(LogoSource.REMOTE, retained.source)
+        assertEquals(remote.sourceUrl, retained.sourceUrl)
+        assertEquals(remote.artworkRevision, retained.artworkRevision)
+        assertFalse(bitmapsDiffer(remote.bitmap, retained.bitmap))
+        assertFalse(retained.needsRemoteRefresh)
+        now += 10L
+        assertTrue(timedCache.needsRemoteRefresh(remote.cacheKey))
     }
 
     @Test

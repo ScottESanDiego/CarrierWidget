@@ -1,5 +1,8 @@
 package com.example.androidappbuild.network
 
+import android.content.Context
+import com.example.androidappbuild.R
+
 /**
  * Association/activity state of a Wi-Fi 7 Multi-Link Operation (MLO) link.
  */
@@ -20,10 +23,14 @@ data class WifiLinkInfo(
     val frequencyMhz: Int? = WifiChannelMapper.toFrequencyMhz(channel, band),
     val state: WifiLinkState = WifiLinkState.ACTIVE,
 ) {
-    fun formatLine(compact: Boolean = false): String {
+    fun formatLine(context: Context, compact: Boolean = false): String {
         val bandLabel = if (compact) WifiChannelMapper.shortBandLabel(band) else band
-        val stateSuffix = if (state == WifiLinkState.IDLE) " (idle)" else ""
-        return "$bandLabel: Ch $channel$stateSuffix"
+        val label = context.getString(R.string.wifi_overlay_channel, bandLabel, channel)
+        return if (state == WifiLinkState.IDLE) {
+            context.getString(R.string.wifi_overlay_idle_link, label)
+        } else {
+            label
+        }
     }
 }
 
@@ -53,11 +60,11 @@ data class WifiStatus(
     val isMlo: Boolean
         get() = displayMloLinks.size > 1
 
-    fun formatOverlayText(compact: Boolean = false): String? {
+    fun formatOverlayText(context: Context, compact: Boolean = false): String? {
         if (!connected) return null
+        val header = ssid ?: context.getString(R.string.wifi_label)
         if (isMlo) {
-            val header = ssid ?: "Wi-Fi"
-            val linkLines = displayMloLinks.map { it.formatLine(compact = compact) }
+            val linkLines = displayMloLinks.map { it.formatLine(context, compact = compact) }
             return "$header\n${linkLines.joinToString("\n")}"
         }
         val detailLine = channelInfo?.let {
@@ -65,13 +72,12 @@ data class WifiStatus(
                 channel = it.channel,
                 band = it.band,
                 frequencyMhz = null,
-            ).formatLine(compact = compact)
+            ).formatLine(context, compact = compact)
         }
         return when {
-            ssid != null && detailLine != null -> "$ssid\n$detailLine"
+            detailLine != null -> "$header\n$detailLine"
             ssid != null -> ssid
-            detailLine != null -> "Wi-Fi\n$detailLine"
-            else -> "Wi-Fi (grant location for SSID)"
+            else -> context.getString(R.string.wifi_overlay_no_ssid)
         }
     }
 }
@@ -86,10 +92,7 @@ data class CarrierIdentity(
     val isRoaming: Boolean = false,
     val countryIso: String? = null,
     val isAirplaneMode: Boolean = false,
-    val hasCellularService: Boolean = !isAirplaneMode &&
-        displayName.isNotBlank() &&
-        !displayName.equals("No Service", ignoreCase = true) &&
-        !displayName.equals("Airplane Mode", ignoreCase = true),
+    val hasCellularService: Boolean = !isAirplaneMode && displayName.isNotBlank(),
     val mobileNetworkType: String? = null,
 ) {
     val mccMnc: String?
@@ -99,6 +102,14 @@ data class CarrierIdentity(
         get() = if (!mcc.isNullOrBlank() && !mnc.isNullOrBlank()) "$mcc-$mnc" else null
 
     companion object {
+        fun noService() = CarrierIdentity(displayName = "", hasCellularService = false)
+
+        fun airplaneMode() = CarrierIdentity(
+            displayName = "",
+            isAirplaneMode = true,
+            hasCellularService = false,
+        )
+
         fun parseOperatorCode(operatorCode: String?): Pair<String, String>? {
             val trimmed = operatorCode?.trim() ?: return null
             if (trimmed.length !in 5..6) return null
@@ -106,6 +117,12 @@ data class CarrierIdentity(
             return trimmed.substring(0, 3) to trimmed.substring(3)
         }
     }
+}
+
+fun CarrierIdentity.displayLabel(context: Context): String = when {
+    isAirplaneMode -> context.getString(R.string.carrier_airplane_mode)
+    !hasCellularService -> context.getString(R.string.carrier_no_service)
+    else -> displayName
 }
 
 /**

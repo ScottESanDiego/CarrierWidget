@@ -29,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,7 +40,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -49,11 +50,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.androidappbuild.R
 import com.example.androidappbuild.logo.LogoCacheStats
 import com.example.androidappbuild.logo.LogoSource
 import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.network.NetworkSnapshot
 import com.example.androidappbuild.network.WifiLinkState
+import com.example.androidappbuild.network.displayLabel
 import com.example.androidappbuild.widget.widgetOverlayTextSizes
 
 /**
@@ -113,7 +116,7 @@ fun WidgetPreviewScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Carrier Widget",
+                text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
             )
@@ -133,7 +136,7 @@ fun WidgetPreviewScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Widget Settings",
+                        text = stringResource(R.string.widget_settings),
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Row(
@@ -148,11 +151,17 @@ fun WidgetPreviewScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = "Greyscale Network Icon",
+                                text = stringResource(R.string.widget_grayscale_icon),
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                             Text(
-                                text = if (uiState.isGrayscaleIcon) "Translucent greyscale" else "Full color",
+                                text = stringResource(
+                                    if (uiState.isGrayscaleIcon) {
+                                        R.string.widget_grayscale_translucent
+                                    } else {
+                                        R.string.widget_grayscale_full_color
+                                    },
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -175,15 +184,17 @@ fun WidgetPreviewScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = "Use SIM Provider for Icon",
+                                text = stringResource(R.string.widget_use_sim_icon),
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                             Text(
-                                text = if (uiState.useSimProviderForIcon) {
-                                    "Showing SIM provider icon"
-                                } else {
-                                    "Showing current cell network icon"
-                                },
+                                text = stringResource(
+                                    if (uiState.useSimProviderForIcon) {
+                                        R.string.widget_showing_sim_icon
+                                    } else {
+                                        R.string.widget_showing_network_icon
+                                    },
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -204,55 +215,83 @@ fun WidgetPreviewScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "Status & Logo Cache",
+                        text = stringResource(R.string.status_cache_title),
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    Text("Mobile Provider: ${formatCarrierStatus(uiState.snapshot.carrier)}")
+                    Text(stringResource(R.string.status_mobile_provider, formatCarrierStatus(uiState.snapshot.carrier)))
                     uiState.snapshot.simCarrier?.let { sim ->
-                        Text("SIM Provider: ${formatCarrierStatus(sim)}")
+                        Text(stringResource(R.string.status_sim_provider, formatCarrierStatus(sim)))
                     }
-                    Text("Logo Source: ${formatLogoSourceStatus(uiState)}")
+                    Text(stringResource(R.string.status_logo_source, formatLogoSourceStatus(uiState)))
                     Text(
-                        "Cache Expiry: ${
+                        stringResource(
+                            R.string.status_cache_expiry,
                             formatCacheExpiry(
                                 source = uiState.logoSource,
                                 expiresAtMs = uiState.cacheExpiresAtMs,
                                 isFetchingRemoteLogo = uiState.isFetchingRemoteLogo,
-                            )
-                        }",
+                            ),
+                        ),
                     )
                     val stats = uiState.cacheStats
                     Text(
-                        "Disk Cache: ${stats.entryCount} / ${stats.maxEntries} logos · " +
-                            "${stats.totalBytes / 1024} KB / ${stats.maxBytes / (1024 * 1024)} MB",
+                        stringResource(
+                            R.string.status_disk_cache,
+                            stats.entryCount,
+                            stats.maxEntries,
+                            stats.totalBytes / 1024,
+                            stats.maxBytes / (1024 * 1024),
+                        ),
                     )
                     val wifi = uiState.snapshot.wifi
                     if (wifi.connected) {
-                        Text("Wi-Fi SSID: ${wifi.ssid ?: "<redacted — grant location>"}")
+                        Text(
+                            stringResource(
+                                R.string.status_wifi_ssid,
+                                wifi.ssid ?: stringResource(R.string.status_wifi_ssid_redacted),
+                            ),
+                        )
                         val chText = when {
-                            wifi.channelInfo != null && wifi.frequencyMhz != null ->
-                                "Ch ${wifi.channelInfo.channel} · ${wifi.frequencyMhz} MHz (${wifi.channelInfo.band})"
-                            wifi.channelInfo != null ->
-                                "Ch ${wifi.channelInfo.channel} (${wifi.channelInfo.band})"
-                            wifi.frequencyMhz != null ->
-                                "${wifi.frequencyMhz} MHz"
-                            else -> "Unknown"
+                            wifi.channelInfo != null && wifi.frequencyMhz != null -> stringResource(
+                                R.string.status_wifi_channel_and_frequency,
+                                wifi.channelInfo.channel,
+                                wifi.frequencyMhz,
+                                wifi.channelInfo.band,
+                            )
+                            wifi.channelInfo != null -> stringResource(
+                                R.string.status_wifi_channel_without_frequency,
+                                wifi.channelInfo.channel,
+                                wifi.channelInfo.band,
+                            )
+                            wifi.frequencyMhz != null -> stringResource(R.string.status_wifi_frequency, wifi.frequencyMhz)
+                            else -> stringResource(R.string.status_unknown)
                         }
-                        Text("Wi-Fi Channel: $chText")
+                        Text(stringResource(R.string.status_wifi_channel, chText))
                         if (wifi.isMlo) {
+                            val context = LocalContext.current
                             val links = wifi.displayMloLinks
-                            Text("Wi-Fi MLO Links (${links.size}):")
+                            Text(stringResource(R.string.status_wifi_mlo_links, links.size))
                             links.forEachIndexed { idx, link ->
-                                val stateLabel = when (link.state) {
-                                    WifiLinkState.ACTIVE -> "Active"
-                                    WifiLinkState.IDLE -> "Idle"
-                                    else -> link.state.name
-                                }
-                                Text("  • Link ${link.linkId ?: idx}: ${link.formatLine()} [$stateLabel]")
+                                val stateLabel = stringResource(
+                                    when (link.state) {
+                                        WifiLinkState.ACTIVE -> R.string.status_wifi_mlo_active
+                                        WifiLinkState.IDLE -> R.string.status_wifi_mlo_idle
+                                        WifiLinkState.UNASSOCIATED -> R.string.status_wifi_mlo_unassociated
+                                        WifiLinkState.UNKNOWN -> R.string.status_unknown
+                                    },
+                                )
+                                Text(
+                                    stringResource(
+                                        R.string.status_wifi_mlo_link,
+                                        link.linkId ?: idx,
+                                        link.formatLine(context),
+                                        stateLabel,
+                                    ),
+                                )
                             }
                         }
                     } else {
-                        Text("Wi-Fi: Disconnected")
+                        Text(stringResource(R.string.status_wifi_disconnected))
                     }
                 }
             }
@@ -264,25 +303,25 @@ fun WidgetPreviewScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Wi-Fi SSID Permissions",
+                        text = stringResource(R.string.wifi_permissions_title),
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "Android requires Fine + Background Location so home screen widgets can read the active Wi-Fi SSID and channel.",
+                        text = stringResource(R.string.wifi_permissions_explanation),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!uiState.hasFineLocation) {
                             Button(onClick = onRequestFineLocation) {
-                                Text("Grant Location")
+                                Text(stringResource(R.string.wifi_grant_location))
                             }
                         } else if (!uiState.hasBackgroundLocation) {
                             Button(onClick = onRequestBackgroundLocation) {
-                                Text("Allow Background")
+                                Text(stringResource(R.string.wifi_allow_background))
                             }
                         } else {
                             Text(
-                                text = "Location permissions granted",
+                                text = stringResource(R.string.wifi_permissions_granted),
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -297,7 +336,7 @@ fun WidgetPreviewScreen(
                     onClick = onPinWidget,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Add Widget to Home Screen")
+                    Text(stringResource(R.string.widget_add_home))
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -307,13 +346,13 @@ fun WidgetPreviewScreen(
                         onClick = onRefresh,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Refresh")
+                        Text(stringResource(R.string.widget_refresh))
                     }
                     OutlinedButton(
                         onClick = onClearCache,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Clear Logo Cache")
+                        Text(stringResource(R.string.widget_clear_cache))
                     }
                 }
             }
@@ -346,7 +385,7 @@ private fun WidgetPreviews(
     onPickRandomPreset: () -> Unit,
     onToggleSimulateMlo: (Boolean) -> Unit,
 ) {
-    var darkWallpaper by remember { mutableStateOf(true) }
+    var darkWallpaper by rememberSaveable { mutableStateOf(true) }
 
     val wallpaperBrush = if (darkWallpaper) {
         Brush.linearGradient(listOf(Color(0xFF101828), Color(0xFF1E293B), Color(0xFF0F172A)))
@@ -361,7 +400,7 @@ private fun WidgetPreviews(
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Square Transparent Widget Preview",
+                    text = stringResource(R.string.preview_title),
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Row(
@@ -388,7 +427,7 @@ private fun WidgetPreviews(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Preview Settings",
+                        text = stringResource(R.string.preview_settings),
                         style = MaterialTheme.typography.titleMedium,
                     )
 
@@ -398,17 +437,17 @@ private fun WidgetPreviews(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Preview size", style = MaterialTheme.typography.bodyLarge)
+                            Text(stringResource(R.string.preview_size), style = MaterialTheme.typography.bodyLarge)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(
                                     selected = compactPreview,
                                     onClick = { compactPreview = true },
-                                    label = { Text("1×1") },
+                                    label = { Text(stringResource(R.string.preview_size_compact)) },
                                 )
                                 FilterChip(
                                     selected = !compactPreview,
                                     onClick = { compactPreview = false },
-                                    label = { Text("2×2") },
+                                    label = { Text(stringResource(R.string.preview_size_standard)) },
                                 )
                             }
                         }
@@ -423,9 +462,11 @@ private fun WidgetPreviews(
                             modifier = Modifier.weight(1f).padding(end = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text("Dark Wallpaper", style = MaterialTheme.typography.bodyLarge)
+                            Text(stringResource(R.string.preview_dark_wallpaper), style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = if (darkWallpaper) "Dark" else "Light",
+                                text = stringResource(
+                                    if (darkWallpaper) R.string.preview_wallpaper_dark else R.string.preview_wallpaper_light,
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -443,7 +484,7 @@ private fun WidgetPreviews(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Simulate MLO",
+                            text = stringResource(R.string.preview_simulate_mlo),
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Switch(
@@ -454,7 +495,7 @@ private fun WidgetPreviews(
                     }
 
                     Text(
-                        text = "Preview Carrier Logo",
+                        text = stringResource(R.string.preview_preset_title),
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Row(
@@ -466,18 +507,18 @@ private fun WidgetPreviews(
                         FilterChip(
                             selected = uiState.selectedPreset == null && !uiState.isRandomSelection,
                             onClick = { onSelectPreset(null) },
-                            label = { Text("Live") },
+                            label = { Text(stringResource(R.string.preview_preset_live)) },
                         )
                         FilterChip(
                             selected = uiState.isRandomSelection,
                             onClick = onPickRandomPreset,
-                            label = { Text("Random") },
+                            label = { Text(stringResource(R.string.preview_preset_random)) },
                         )
                         presets.filterNotNull().forEach { preset ->
                             FilterChip(
                                 selected = !uiState.isRandomSelection && uiState.selectedPreset == preset,
                                 onClick = { onSelectPreset(preset) },
-                                label = { Text(preset.displayName) },
+                                label = { Text(preset.displayLabel(LocalContext.current)) },
                             )
                         }
                     }
@@ -509,7 +550,7 @@ private fun WidgetPreviewTile(
         ) {
             Image(
                 bitmap = logoBitmap.asImageBitmap(),
-                contentDescription = "Translucent provider logo",
+                contentDescription = stringResource(R.string.preview_logo_description),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit,
             )
@@ -565,7 +606,7 @@ private fun WidgetPreviewTile(
                         )
                     }
                 }
-                val wifiOverlay = wifi.formatOverlayText(compact = compact)
+                val wifiOverlay = wifi.formatOverlayText(LocalContext.current, compact = compact)
                 if (wifiOverlay != null) {
                     if (showCarrierName) {
                         Spacer(modifier = Modifier.height(4.dp))
@@ -594,38 +635,50 @@ private fun WidgetPreviewTile(
             }
         }
         Text(
-            text = if (compact) "1×1" else "2×2",
+            text = if (compact) stringResource(R.string.preview_size_compact) else stringResource(R.string.preview_size_standard),
             style = MaterialTheme.typography.labelMedium,
             color = labelColor,
         )
     }
 }
 
+@Composable
 private fun formatCarrierStatus(carrier: CarrierIdentity): String {
-    if (carrier.isAirplaneMode) return "Airplane Mode"
-    if (!carrier.hasCellularService) return "No Service"
+    val displayLabel = carrier.displayLabel(LocalContext.current)
+    if (carrier.isAirplaneMode || !carrier.hasCellularService) return displayLabel
+    val roaming = stringResource(R.string.carrier_roaming)
     val tags = buildList {
         carrier.formattedMccMnc?.let { add(it) }
         carrier.countryIso?.takeIf { it.isNotBlank() }?.let { add(it) }
-        if (carrier.isRoaming) add("Roaming")
+        if (carrier.isRoaming) add(roaming)
     }
     return if (tags.isEmpty()) {
-        carrier.displayName
+        displayLabel
     } else {
-        "${carrier.displayName} (${tags.joinToString(" · ")})"
+        stringResource(R.string.carrier_name_with_details, displayLabel, tags.joinToString(" · "))
     }
 }
 
+@Composable
 private fun formatLogoSourceStatus(uiState: WidgetPreviewUiState): String {
-    val origin = when (uiState.logoSource) {
-        LogoSource.REMOTE -> "Official logo"
-        LogoSource.PROCEDURAL, LogoSource.PROCEDURAL_NOT_FOUND -> "Procedural fallback"
-    }
-    val cacheState = if (uiState.logoFromCache) "Cache hit" else "Generated"
-    val fetchingSuffix = if (uiState.isFetchingRemoteLogo) " · Fetching official logo..." else ""
-    return "$origin · $cacheState$fetchingSuffix (${uiState.logoCacheKey})"
+    val origin = stringResource(
+        when (uiState.logoSource) {
+            LogoSource.REMOTE -> R.string.logo_source_remote
+            LogoSource.PROCEDURAL, LogoSource.PROCEDURAL_NOT_FOUND -> R.string.logo_source_procedural
+        },
+    )
+    val cacheState = stringResource(
+        if (uiState.logoFromCache) R.string.logo_cache_hit else R.string.logo_cache_generated,
+    )
+    return stringResource(
+        if (uiState.isFetchingRemoteLogo) R.string.logo_status_summary_fetching else R.string.logo_status_summary,
+        origin,
+        cacheState,
+        uiState.logoCacheKey,
+    )
 }
 
+@Composable
 private fun formatCacheExpiry(
     source: LogoSource,
     expiresAtMs: Long,
@@ -633,20 +686,29 @@ private fun formatCacheExpiry(
     nowMs: Long = System.currentTimeMillis(),
 ): String {
     if (isFetchingRemoteLogo) {
-        return "Pending online fetch"
+        return stringResource(R.string.logo_fetch_pending)
     }
     val remainingMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
     val duration = formatRemainingDuration(remainingMs)
     return when (source) {
-        LogoSource.REMOTE -> if (remainingMs == 0L) "Expired" else "Expires in $duration"
-        LogoSource.PROCEDURAL_NOT_FOUND -> if (remainingMs == 0L) "Ready to retry" else "Retries in $duration"
-        LogoSource.PROCEDURAL -> "Pending online fetch"
+        LogoSource.REMOTE -> if (remainingMs == 0L) {
+            stringResource(R.string.logo_cache_expired)
+        } else {
+            stringResource(R.string.logo_cache_expires_in, duration)
+        }
+        LogoSource.PROCEDURAL_NOT_FOUND -> if (remainingMs == 0L) {
+            stringResource(R.string.logo_retry_ready)
+        } else {
+            stringResource(R.string.logo_retries_in, duration)
+        }
+        LogoSource.PROCEDURAL -> stringResource(R.string.logo_fetch_pending)
     }
 }
 
+@Composable
 private fun formatRemainingDuration(remainingMs: Long): String = when {
-    remainingMs > DAY_MS -> "${(remainingMs + DAY_MS - 1L) / DAY_MS}d"
-    remainingMs >= HOUR_MS -> "${(remainingMs + HOUR_MS - 1L) / HOUR_MS}h"
-    remainingMs >= MINUTE_MS -> "${(remainingMs + MINUTE_MS - 1L) / MINUTE_MS}m"
-    else -> "<1m"
+    remainingMs > DAY_MS -> stringResource(R.string.duration_days_compact, (remainingMs + DAY_MS - 1L) / DAY_MS)
+    remainingMs >= HOUR_MS -> stringResource(R.string.duration_hours_compact, (remainingMs + HOUR_MS - 1L) / HOUR_MS)
+    remainingMs >= MINUTE_MS -> stringResource(R.string.duration_minutes_compact, (remainingMs + MINUTE_MS - 1L) / MINUTE_MS)
+    else -> stringResource(R.string.duration_under_minute)
 }

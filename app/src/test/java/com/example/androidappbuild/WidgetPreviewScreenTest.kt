@@ -3,11 +3,13 @@ package com.example.androidappbuild
 import android.content.Context
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -208,7 +210,8 @@ class WidgetPreviewScreenTest {
         )
 
         var toggledValue: Boolean? = null
-        composeTestRule.setContent {
+        val stateRestoration = StateRestorationTester(composeTestRule)
+        stateRestoration.setContent {
             AndroidAppbuildTheme(dynamicColor = false) {
                 WidgetPreviewScreen(
                     uiState = state,
@@ -267,6 +270,12 @@ class WidgetPreviewScreenTest {
             .assertHeightIsEqualTo(90.dp)
         composeTestRule.onNodeWithTag("preview_compact_wifi_info")
             .assertTextEquals("HomeWiFi7\n5G: Ch 36\n6G: Ch 37\n2.4G: Ch 6 (idle)")
+        composeTestRule.onNodeWithTag("dark_wallpaper_switch").performScrollTo().performClick()
+        stateRestoration.emulateSavedInstanceStateRestore()
+        composeTestRule.onNodeWithTag("dark_wallpaper_switch").assertIsOff()
+        composeTestRule.onNodeWithTag("preview_compact_widget_box").assertExists()
+        composeTestRule.onNodeWithTag("preview_widget_box").assertDoesNotExist()
+
         composeTestRule.onNode(hasText("2×2") and inPreviewSettings)
             .performScrollTo()
             .performClick()
@@ -278,7 +287,7 @@ class WidgetPreviewScreenTest {
     @Test
     fun hidesCarrierOverlayInNoServiceMode() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val carrier = CarrierIdentity("No Service", hasCellularService = false, isAirplaneMode = false)
+        val carrier = CarrierIdentity.noService()
         val logoResult = ProviderLogoCache(context).getImmediate(carrier)
 
         val state = WidgetPreviewUiState(
@@ -329,7 +338,7 @@ class WidgetPreviewScreenTest {
     @Test
     fun hidesCarrierOverlayInAirplaneMode() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val carrier = CarrierIdentity("Airplane Mode", hasCellularService = false, isAirplaneMode = true)
+        val carrier = CarrierIdentity.airplaneMode()
         val logoResult = ProviderLogoCache(context).getImmediate(carrier)
 
         val state = WidgetPreviewUiState(
@@ -387,7 +396,7 @@ class WidgetPreviewScreenTest {
         assertEquals(carrier.displayName, preset.iconCarrier(useSimProvider = false).displayName)
         assertEquals(simCarrier, preset.iconCarrier(useSimProvider = true))
         assertEquals(preset.carrier, preset.copy(simCarrier = null).iconCarrier(useSimProvider = true))
-        val noService = live.forCarrierPreview(CarrierIdentity("No Service"))
+        val noService = live.forCarrierPreview(CarrierIdentity.noService())
         assertNull(noService.carrier.mobileNetworkType)
         assertEquals(noService.carrier, noService.iconCarrier(useSimProvider = true))
 

@@ -15,6 +15,7 @@ Carrier Widget provides two surfaces in a single Android APK:
 | Setting | Value | Source |
 | :--- | :--- | :--- |
 | Application ID / Namespace | `com.example.androidappbuild` | `app/build.gradle.kts` |
+| Release version | `1.0.1` (version code `2`) | `app/build.gradle.kts` |
 | `minSdk` / `targetSdk` | `37` (Android 17+) | `app/build.gradle.kts` |
 | `compileSdk` | `37.2` (`release(37) { minorApiLevel = 2 }`) | `app/build.gradle.kts` |
 | Debug ABIs | `arm64-v8a`, `x86_64` (Pixel 11 + local KVM emulator) | `app/build.gradle.kts` |
@@ -22,7 +23,7 @@ Carrier Widget provides two surfaces in a single Android APK:
 | 16 KB Page Alignment | `packaging.jniLibs.useLegacyPackaging = false` | `app/build.gradle.kts` |
 | JDK / Java Bytecode | OpenJDK 21 in container; `JavaVersion.VERSION_17` source/target | `docker/Dockerfile.dev`, `app/build.gradle.kts` |
 | Gradle / AGP / Kotlin | Gradle `9.6.0` · AGP `9.5.0` (built-in Kotlin) · Kotlin `2.3.21` | `gradle/wrapper/gradle-wrapper.properties`, `gradle/libs.versions.toml` |
-| Jetpack Compose BOM | `2026.11.01` (`core-ktx 1.19.1`, `lifecycle 2.11.1`, `activity-compose 1.13.0`) | `gradle/libs.versions.toml` |
+| Jetpack Compose BOM | `2026.11.01` (`core-ktx 1.19.1`, `activity-compose 1.13.0`) | `gradle/libs.versions.toml` |
 | Unit / UI Test Stack | JUnit `4.13.2`, `androidx.test.ext:junit 1.3.0`, Robolectric `4.18.1` | `gradle/libs.versions.toml` |
 
 ### Host Environment Constraint (Container-Only Tooling)
@@ -56,7 +57,7 @@ CarrierWidget/
 ├── ARCHITECTURE.md                     # This engineering guide
 └── app/
     ├── build.gradle.kts                # SDK 37.2, ABI filters, 16 KB jniLibs, Robolectric JVM args, deps
-    ├── proguard-rules.pro              # ProGuard rules placeholder (isMinifyEnabled = false)
+    ├── proguard-rules.pro              # Project-specific R8 rules
     └── src/
         ├── main/
         │   ├── AndroidManifest.xml     # Permissions, MainActivity, WidgetRefreshJobService, CarrierWidgetProvider
@@ -72,9 +73,13 @@ CarrierWidget/
         │   │   │   ├── ProviderLogoCatalog.kt              # Generated emblems and market-scoped logo keys
         │   │   │   ├── ProviderLogoRenderer.kt             # Translucent 360x360 vector/status emblems & 22% squircle clip
         │   │   │   ├── ProviderLogoCache.kt                # L1 LruCache + L2 filesDir/provider_logos/ TTL/LRU cache
+        │   │   │   ├── LogoUpgradeCoordinator.kt          # Shared expiry checks, deduplication, and retry backoff
+        │   │   │   ├── LogoUpgradeJobService.kt            # Network-constrained artwork job (4205)
         │   │   │   └── RemoteCarrierLogoFetcher.kt         # 4-tier square-only Wikidata/iTunes/Commons HTTP waterfall
         │   │   ├── widget/
         │   │   │   ├── CarrierWidgetProvider.kt            # AppWidgetProvider, RemoteViews builder, async logo upgrade
+        │   │   │   ├── WidgetRefreshReceiver.kt            # Private refresh signals and protected telephony broadcasts
+        │   │   │   ├── WidgetUpdateEngine.kt               # Serial cached rendering and independent logo expiry checks
         │   │   │   ├── WidgetNetworkMonitor.kt             # Wi-Fi, cellular and default-network callbacks, airplane receiver, PendingIntent fallback
         │   │   │   ├── WidgetPreferences.kt                # Persistent SharedPreferences for widget icon settings (greyscale & SIM provider icon)
         │   │   │   ├── WidgetRefreshScheduler.kt           # Debounced refresh (4201), maintenance (4202/4203), Airplane Mode watch (4204)
@@ -85,7 +90,9 @@ CarrierWidget/
         │   │       └── theme/Theme.kt                      # Material 3 AndroidAppbuildTheme (dynamic color)
         │   └── res/
         │       ├── layout/widget_carrier_status.xml        # Transparent FrameLayout + ImageView + centered TextViews
+        │       ├── layout/widget_picker_preview.xml        # Static sample for the launcher picker
         │       ├── xml/carrier_widget_info.xml             # AppWidget metadata (110dp, minResize 40dp, updatePeriodMillis=0, reconfigurable Settings)
+        │       ├── xml/backup_rules.xml                    # Backs up widget settings
         │       ├── mipmap-anydpi/ic_launcher.xml           # Adaptive launcher icon
         │       ├── mipmap-anydpi/ic_launcher_round.xml     # Round adaptive launcher icon
         │       ├── drawable/ic_launcher_background.xml     # Gradient dark background vector
@@ -111,28 +118,27 @@ CarrierWidget/
 `NetworkInfoRepository.getNetworkSnapshotBlocking(timeoutMs = 1000L)` produces an immutable `NetworkSnapshot(carrier: CarrierIdentity, wifi: WifiStatus)`.
 
 #### Physical Cellular Operator & Service State Resolution
-1. **Airplane Mode check first:** Reads `Settings.Global.AIRPLANE_MODE_ON`. If non-zero, returns immediately:
-   `CarrierIdentity(displayName = "Airplane Mode", hasCellularService = false, isAirplaneMode = true)`.
+1. **Airplane Mode check first** reads `Settings.Global.AIRPLANE_MODE_ON`. If non-zero, it returns `CarrierIdentity.airplaneMode()`.
 2. **Active data subscription:** Resolves `SubscriptionManager.getDefaultDataSubscriptionId()` and creates a subscription-pinned `TelephonyManager` (`tm.createForSubscriptionId(dataSubId)`), falling back gracefully to the base `TelephonyManager` on `SecurityException` / `UnsupportedOperationException`.
-3. **Out-of-service detection:** Reads `manager.serviceState`. If non-null and `state != ServiceState.STATE_IN_SERVICE`, returns `CarrierIdentity(displayName = "No Service", hasCellularService = false, isAirplaneMode = false)`.
+3. **Out-of-service detection** reads `manager.serviceState`. If the state is present and differs from `STATE_IN_SERVICE`, it returns `CarrierIdentity.noService()`. Both status factories set explicit service flags that the UI renders with localized labels.
 4. **Physical network operator (never `simOperator*`):** Reads `networkOperator` (5–6 digit PLMN MCC+MNC) and `networkOperatorName` (plus `isNetworkRoaming` and `networkCountryIso`). It intentionally **never** reads `simOperator` or `simOperatorName` so MVNO SIM overrides reflect the actual registered physical cellular network.
 5. **PLMN lookup** uses the [latest directory on AOSP’s main branch](https://android.googlesource.com/platform/packages/providers/TelephonyProvider/+/refs/heads/main/assets/latest_carrier_id/carrier_list.textpb). `CarrierDirectory` downloads it in the background and uses entries that identify a network by MCC/MNC alone. It omits ambiguous codes and SIM-specific rules. When the directory has no current match, the app uses `networkOperatorName`. A blank result yields `"No Service"` with `hasCellularService = false`.
 6. **Directory freshness** comes from on-demand downloads through normal widget and live preview updates. The app checks after seven days, retries failed downloads after 15 minutes, and can use the last successful download for up to 14 days. A changed directory requests a new widget and live preview refresh. The HTTPS request downloads the full public directory without sending the device’s operator codes.
 
 #### Wi-Fi & Wi-Fi 7 MLO Extraction
-1. **Connection gate:** `isWifiConnected(cm)` checks `cm.activeNetwork` for `NetworkCapabilities.TRANSPORT_WIFI`. If false, returns `WifiStatus(connected = false)`.
-2. **3-stage `WifiInfo` collection** (stops early once `ssid`, `frequencyMhz`, and `mloLinks` are all populated):
+1. **Connection gate** checks `cm.activeNetwork` for `TRANSPORT_WIFI`. If the active network has no Wi-Fi transport, it returns `WifiStatus(connected = false)`.
+2. **`WifiInfo` collection** uses the following sources.
    - Stage 1: `cm.getNetworkCapabilities(activeNetwork)?.transportInfo as? WifiInfo`.
-   - Stage 2: Transient `ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` on a `TRANSPORT_WIFI` request, awaiting a `CountDownLatch(1)` up to `timeoutMs` (default `1000L`) and unregistering in `finally`.
-   - Stage 3: Legacy fallback to `WifiManager.connectionInfo` (wrapped in `SecurityException` catch).
+   - Stage 2 uses one location-aware Wi-Fi callback when details are missing or MLO is still possible. It targets the current Wi-Fi network when Android exposes it directly and waits up to one second.
+   - Stage 3 reads legacy `WifiManager.connectionInfo` only when the SSID or frequency is still missing.
 3. **MLO link extraction (`extractMloLinks`):** Reads `wifiInfo.associatedMloLinks.ifEmpty { wifiInfo.affiliatedMloLinks }`, retains only `MLO_LINK_STATE_ACTIVE` and `MLO_LINK_STATE_IDLE`, maps `ScanResult` band constants via `WifiChannelMapper.bandLabelFromScanResultBand()`, deduplicates by `(band, channel)` (preferring `ACTIVE`), and sorts `ACTIVE` first, then ascending `frequencyMhz`, then `channel`.
 
 #### Overlay Formatting & Disconnected Visibility
-- **Line format (`WifiLinkInfo.formatLine(compact)`):** `"$bandLabel: Ch $channel"` (plus `" (idle)"` for idle links).
+- **Line format (`WifiLinkInfo.formatLine(context, compact)`):** Localized band and channel text with an idle label when applicable.
   - Full (`2×2`): `5 GHz: Ch 36`, `6 GHz: Ch 37`, `2.4 GHz: Ch 6 (idle)`.
   - Compact (`1×1`): `5G: Ch 36`, `6G: Ch 37`, `2.4G: Ch 6 (idle)` via `WifiChannelMapper.shortBandLabel()`.
   - **No `"(MLO)"` suffix and no MHz values** are shown in the widget overlay.
-- **Multi-link vs single-link (`WifiStatus.formatOverlayText(compact)`):**
+- **Multi-link vs single-link (`WifiStatus.formatOverlayText(context, compact)`):**
   - Disconnected (`!connected`) → returns `null` → `@id/widget_wifi_info` is set to `View.GONE`.
   - MLO (`displayMloLinks.size > 1`) → `"<SSID>\n<link1>\n<link2>..."`.
   - Single link → `"<SSID>\n<Band>: Ch <ch>"` (or `"Wi-Fi (grant location for SSID)"` if both SSID and channel are unavailable).
@@ -184,14 +190,16 @@ If needsRemoteRefresh && hasCellularService && !isAirplaneMode:
 #### Two-Level Cache (`ProviderLogoCache`)
 | Parameter | Constant / Value |
 | :--- | :--- |
-| L1 Memory Cache | Process-wide `LruCache<String, MemoryEntry>(16)` |
+| L1 Memory Cache | Process-wide 4 MiB bitmap budget shared by color and greyscale variants |
 | L2 Disk Directory | `filesDir/provider_logos/` (`.png` + Java `Properties` `.meta`, atomic `.tmp` rename) |
 | Cache Key Format | `${baseKey}_${widthPx}x${heightPx}_a${alpha}_v6` (e.g. `mcc310_tmobile_360x360_a72_v6`). The base key uses the normalized brand and MCC, with ISO country as a fallback when the MCC is unavailable. |
 | Default Dimensions / Alpha | `360×360`, `alpha = 72` |
 | Remote Logo TTL (SWR) | `DEFAULT_REMOTE_TTL_MS = 30 days` |
 | Fallback / Not-Found TTL | `DEFAULT_FALLBACK_TTL_MS = 24 hours` |
 | Disk LRU Limits | `DEFAULT_MAX_DISK_ENTRIES = 50` entries, `DEFAULT_MAX_DISK_BYTES = 20 MB` (by `lastAccessedAtMs`) |
-| Network Error Backoff | `CarrierWidgetProvider.NETWORK_ERROR_BACKOFF_MS = 5 minutes` per cache key + `inFlightKeys` dedup |
+| Network Error Backoff | Shared 5-minute per-key retry backoff in `LogoUpgradeCoordinator` |
+
+Routine expiry checks read cached metadata. Actual cache reads update recency in memory and throttle disk access-time writes.
 
 ---
 
@@ -216,9 +224,12 @@ One-shot maintenance (60s minimum delay, 120s requested deadline)
 Airplane Mode setting changes
   └──► Job 4204 ──► refresh, then replace the job to keep watching
 
-All paths ──► WidgetRefreshJobService ──► restore missing listeners and read current state
-  ├── Unchanged snapshot ──► skip RemoteViews and logo work
-  └── Changed snapshot ──► publish RemoteViews, save fingerprint, then check for a logo upgrade
+Refresh paths ──► restore missing listeners and read current state
+  ├── Unchanged snapshot and artwork ──► check the logo expiry
+  └── Changed snapshot or artwork, or forced refresh ──► publish cached artwork
+
+Logo due for renewal ──► separate network-constrained job
+  └── New artwork ──► update only surfaces still displaying the matching carrier
 ```
 
 #### Key Implementation Details
@@ -226,15 +237,16 @@ All paths ──► WidgetRefreshJobService ──► restore missing listeners 
   - Registers two **separate** persistent in-process `ConnectivityManager.NetworkCallback`s, both scoped with `NET_CAPABILITY_INTERNET` (preventing background IMS-only `MMTEL` cellular networks from triggering wakeup loops): Wi-Fi (`TRANSPORT_WIFI` with `FLAG_INCLUDE_LOCATION_INFO`) and Cellular (`TRANSPORT_CELLULAR`).
   - **In-process RSSI/bandwidth suppression:** Wi-Fi `onCapabilitiesChanged` computes a lightweight `wifiCapabilitiesSignature` (cleaned SSID, positive frequency, active/idle MLO links) and silently drops unchanged callbacks without logging or scheduling a job; Cellular only handles `onAvailable` and `onLost` (omitting `onCapabilitiesChanged`).
   - The default-network callback detects a change to the network used by the app, including a switch from Wi-Fi to already-connected cellular data. It feeds the existing debounced refresh.
-  - **Smart single-shot `PendingIntent` fallback:** Inspects `cm.activeNetwork` capabilities for `TRANSPORT_WIFI` (`REQUEST_CODE_WIFI = 4210`) and `TRANSPORT_CELLULAR` (`REQUEST_CODE_CELLULAR = 4211`) with `NET_CAPABILITY_INTERNET`. Arms a `PendingIntent` (`ACTION_NETWORK_EVENT`, also requiring `NET_CAPABILITY_INTERNET`) **only for transports that are currently inactive** during `onEnabled`/`onUpdate`/`BOOT_COMPLETED`/`MY_PACKAGE_REPLACED` or when a transport drops in `onLost` (never re-arming on routine `performWidgetUpdate` runs), and cancels any armed `PendingIntent` for active transports to prevent immediate re-fire loops.
+  - **`PendingIntent` fallback** arms only when a transport has no matching network. A one-time enumeration seeds new callbacks. Availability and loss callbacks then track each transport, including connected cellular behind Wi-Fi. App-specific refresh intents go to a private receiver.
   - `onDisabled()` unregisters callbacks and `PendingIntent`s, cancels jobs `4201` through `4204`, and clears `WidgetStateStore`.
 - **Airplane Mode watch** observes the `Settings.Global.AIRPLANE_MODE_ON` content URI through `JobScheduler`. Android can start job `4204` independently of the app’s process. The service replaces the completed job with the same ID to carry changes that occurred during refresh into the next watch.
-- **Maintenance jobs** use alternating IDs so the next check can be queued before the current refresh starts. Widget setup, boot, package replacement, and normal refreshes can restart a missing schedule. The job runs offline and leaves an unchanged snapshot alone. Android may defer it beyond the requested deadline during idle or when job quotas apply.
+- **Maintenance jobs** use alternating IDs so the next check can be queued before the current refresh starts. Widget setup, boot, package replacement, and normal refreshes can restart a missing schedule. The job runs offline and redraws only when the snapshot changes. Due logo downloads wait on network access in their own job. Android may defer maintenance beyond the requested deadline during idle or when job quotas apply.
 - **`WidgetPreferences` & Long-press Widget Settings:**
   - `res/xml/carrier_widget_info.xml` declares `android:configure="com.example.androidappbuild.MainActivity"` and `android:widgetFeatures="reconfigurable|configuration_optional"`, and `AndroidManifest.xml` adds an `APPWIDGET_CONFIGURE` intent filter on `MainActivity` (which sets `RESULT_OK` with `EXTRA_APPWIDGET_ID` when launched from the launcher's long-press **Settings** action).
   - `WidgetPreferences` persists two toggles in `SharedPreferences("carrier_widget_prefs")`: **Greyscale Network Icon** (`isGrayscaleIcon`) and **Use SIM Provider for Icon** (`useSimProviderForIcon`). Toggling either immediately updates the preview and triggers `CarrierWidgetProvider.refreshAllWidgets()`.
+  - Android cloud backup and device transfer include the widget preferences file. The downloaded carrier directory, logo files, and last network fingerprint are rebuilt on the new device.
 - **`WidgetStateStore`:**
-  - Persists `last_fingerprint` in `SharedPreferences("carrier_widget_state")`. A rendering version prefix makes the widget redraw after a presentation change, even when the network snapshot is the same.
+  - Persists the fingerprint and displayed artwork revision together in `SharedPreferences("carrier_widget_state")` after a refresh covers every installed instance. A rendering version prefix makes the widget redraw after a presentation change. The artwork revision lets maintenance publish a cached download after process death, even when the network is unchanged.
   - Encodes 15 fields with length prefixes (`"${field.length}:$field"` joined by `"|"`) so delimiters inside SSIDs or carrier names cannot collide:
     `displayName.trim()`, `mccMnc`, `isRoaming`, `hasCellularService`, `isAirplaneMode`, `mobileNetworkType`, `simCarrier?.displayName`, `simCarrier?.mccMnc`, `settings.isGrayscaleIcon`, `settings.useSimProviderForIcon`, `wifi.connected`, `wifi.ssid`, `wifi.frequencyMhz`, `channelInfo`, and sorted `displayMloLinks` (excluding volatile `linkId`).
 
@@ -250,7 +262,7 @@ All paths ──► WidgetRefreshJobService ──► restore missing listeners 
   - `Random`: Picks a non-repeating carrier from `MainActivity.RANDOM_CARRIER_POOL` (32 worldwide carriers).
   - Fixed preset chips (`MainActivity.PRESETS`): `T-Mobile`, `NTT DOCOMO`, `Swisscom`, `Vodafone`, `Orange`, `Telstra`, `Acme Wireless`, `No Service`, `Airplane Mode`.
   - `Simulate MLO` switch (`testTag = "simulate_mlo_switch"`): Overlays a 3-link Wi-Fi 7 MLO connection (`5 GHz Ch 36 Active`, `6 GHz Ch 37 Active`, `2.4 GHz Ch 6 Idle`, SSID fallback `"HomeWiFi7"`).
-- **Live listeners (`onStart` / `onStop`):** Registers split Wi-Fi (`FLAG_INCLUDE_LOCATION_INFO`) and Cellular `NetworkCallback`s plus a dynamic `ACTION_AIRPLANE_MODE_CHANGED` receiver; each event refreshes the Compose UI and schedules a debounced widget refresh.
+- **Live listeners (`onStart` / `onStop`)** register separate Wi-Fi and cellular callbacks while the preview is visible. Matching Wi-Fi signatures are suppressed. The preview saves carrier selection and simulation state across activity recreation and saves wallpaper and layout choices in Compose.
 - **Permissions & pinning:** Sequential `ACCESS_FINE_LOCATION` (+ `ACCESS_COARSE_LOCATION`) → `ACCESS_BACKGROUND_LOCATION` launchers; one-tap `Add Widget to Home Screen` via `AppWidgetManager.requestPinAppWidget()`.
 
 ---
@@ -280,7 +292,7 @@ All paths ──► WidgetRefreshJobService ──► restore missing listeners 
 
 ### Output Artifact Paths & Release Signing
 - **Debug APK (`./dev build`):** `app/build/outputs/apk/debug/app-debug.apk` (debug-signed, `arm64-v8a` + `x86_64`, ready for `adb install`).
-- **Release APK (`./dev release-arm64`):** `app/build/outputs/apk/release/app-release-unsigned.apk` (`arm64-v8a` only, 16 KB page-aligned, **unsigned**).
+- **Release APK (`./dev release-arm64`):** `app/build/outputs/apk/release/app-release-unsigned.apk` (`arm64-v8a` only, 16 KB page-aligned, **unsigned**). R8 optimizes code and resources. Keep `app/build/outputs/mapping/release/mapping.txt` with each distributed APK for stack trace decoding.
 - **Release AAB (`./dev bundle`):** `app/build/outputs/bundle/release/app-release.aab`.
 - **Signing note for tester distribution:** Android refuses to install an unsigned release APK. To distribute `arm64-v8a` release builds to testers, either add a `signingConfigs.release` block reading a local `.jks`/`.keystore` file (already ignored by `.gitignore`) or open `./dev shell` and sign the built APK with `apksigner`:
   ```bash
@@ -304,13 +316,12 @@ All paths ──► WidgetRefreshJobService ──► restore missing listeners 
 All app components log under tag `AndroidAppbuild`. Run `./dev logcat` (equivalent to `adb logcat -s AndroidAppbuild:V AndroidRuntime:E`).
 
 Key log signatures to look for:
-- `WidgetNetworkMonitor: registered in-process Wi-Fi callback` / `Cellular callback`
-- `WidgetNetworkMonitor: armed PendingIntent fallback for transport=<type>`
-- `WidgetNetworkMonitor: Wi-Fi onAvailable` / `onLost` / `Wi-Fi capabilities changed` / `Cellular onAvailable` / `onLost`
+- `WidgetNetworkMonitor: registered callback for transport=<type>`
+- `WidgetNetworkMonitor: armed PendingIntent fallback request=<request code>`
+- `WidgetNetworkMonitor: onAvailable transport=<type>` / `onLost transport=<type>` / `Wi-Fi capabilities changed`
 - `WidgetRefreshScheduler: scheduled debounced refresh job=4201 result=1`
 - Maintenance jobs use IDs `4202` and `4203`. Look for `armed airplane mode watch job=4204` and `onStartJob job=4204` to verify Airplane Mode updates.
-- `CarrierWidgetProvider: update skipped (unchanged) carrier=...`
-- `CarrierWidgetProvider: update applied carrier=... hasCell=... airplane=... wifiConnected=... ssid=...`
+- `CarrierWidgetProvider: update applied carrier=... hasCell=... airplane=... wifiConnected=...`
 - `RemoteCarrierLogoFetcher: fetching logo for '...' (country=...)` → `hit tier=Wikidata|iTunes|Commons` / `NotFound` / `NetworkError` / `skipping fetch`
 
 ### Useful `adb shell` Inspection Commands
@@ -334,16 +345,15 @@ Run any of these via `./dev adb shell "<cmd>"` (prefix with `ANDROID_SERIAL=<ser
 ./dev adb shell "run-as com.example.androidappbuild ls -lh files/provider_logos/"
 ./dev adb shell "run-as com.example.androidappbuild head -n 20 files/provider_logos/*.meta"
 
-# 6. Trigger an immediate widget refresh or toggle airplane mode
-./dev adb shell "am broadcast -a com.example.androidappbuild.ACTION_REFRESH_WIDGET -n com.example.androidappbuild/.widget.CarrierWidgetProvider"
+# 6. Toggle airplane mode to exercise the setting watcher
 ./dev adb shell "cmd connectivity airplane-mode enable"   # or disable
 ```
 
 ### Common Pitfalls
 1. **AGP 9.5 built-in Kotlin:** Do **not** add `org.jetbrains.kotlin.android` to `plugins {}`. AGP `9.5.0` compiles Kotlin natively; only `com.android.application` and `org.jetbrains.kotlin.plugin.compose` belong in `app/build.gradle.kts`.
 2. **Robolectric `@GraphicsMode(GraphicsMode.Mode.NATIVE)`:** Any Robolectric test that inspects rendered `Bitmap` pixels, alpha channels, or PNG encode/decode (`ProviderLogoCacheTest`, `RemoteCarrierLogoFetcherTest`) must annotate the test class with `@GraphicsMode(GraphicsMode.Mode.NATIVE)` and `@Config(sdk = [37])`. `app/build.gradle.kts` also passes `--add-opens=java.base/jdk.internal.access=ALL-UNNAMED` to unit test JVMs for Java 21 compatibility.
-3. **`NetworkRequest.Builder().addTransportType()` uses AND semantics:** Chaining `.addTransportType(TRANSPORT_WIFI).addTransportType(TRANSPORT_CELLULAR)` on one builder requires a single network with *both* transports simultaneously (which never matches). Always register separate Wi-Fi and Cellular requests.
-4. **Single-shot `PendingIntent` network callbacks:** `ConnectivityManager.registerNetworkCallback(request, pendingIntent)` fires immediately if a matching network is already active and is one-shot. Only arm `PendingIntent` fallbacks for *inactive* transports (as `WidgetNetworkMonitor` does) or you will create a wakeup loop.
+3. **Separate transport requests** let `WidgetNetworkMonitor` track Wi-Fi and cellular availability independently and give each its own fallback.
+4. **`PendingIntent` network callbacks** can fire immediately when a matching network is already available. Arm the fallback only for transports without a matching network.
 5. **Airplane Mode broadcasts can be deferred:** Android may queue dynamic broadcasts while the app is cached. The companion app listens while visible, and the widget uses the system-scheduled setting watch.
 6. **Wi-Fi SSID redaction:** Without `ACCESS_FINE_LOCATION` (foreground) and `ACCESS_BACKGROUND_LOCATION` (background widget updates), Android returns `<unknown ssid>`. `NetworkCallback`s that read `WifiInfo` must also pass `ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO`.
 

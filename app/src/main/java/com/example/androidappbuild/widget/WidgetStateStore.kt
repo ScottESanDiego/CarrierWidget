@@ -23,14 +23,25 @@ class WidgetStateStore(context: Context) {
         prefs.edit().putString(KEY_LAST_FINGERPRINT, fingerprint(snapshot, settings)).apply()
     }
 
+    internal fun hasArtworkChange(revision: String): Boolean =
+        revision != prefs.getString(KEY_DISPLAYED_ARTWORK, null)
+
+    internal fun saveRenderedSnapshot(snapshot: NetworkSnapshot, settings: WidgetSettings, artworkRevision: String) {
+        prefs.edit()
+            .putString(KEY_LAST_FINGERPRINT, fingerprint(snapshot, settings))
+            .putString(KEY_DISPLAYED_ARTWORK, artworkRevision)
+            .apply()
+    }
+
     fun clear() {
-        prefs.edit().remove(KEY_LAST_FINGERPRINT).apply()
+        prefs.edit().remove(KEY_LAST_FINGERPRINT).remove(KEY_DISPLAYED_ARTWORK).apply()
     }
 
     companion object {
         const val PREFS_NAME = "carrier_widget_state"
         const val KEY_LAST_FINGERPRINT = "last_fingerprint"
-        private const val RENDERING_VERSION = 5
+        private const val KEY_DISPLAYED_ARTWORK = "displayed_artwork"
+        private const val RENDERING_VERSION = 6
 
         fun fingerprint(
             snapshot: NetworkSnapshot,

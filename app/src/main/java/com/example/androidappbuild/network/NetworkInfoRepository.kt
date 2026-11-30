@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.MloLink
+import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.provider.Settings
@@ -38,29 +39,17 @@ class NetworkInfoRepository(private val context: Context) {
 
     fun getCarrierIdentity(): CarrierIdentity {
         if (isAirplaneModeEnabled()) {
-            return CarrierIdentity(
-                displayName = "Airplane Mode",
-                hasCellularService = false,
-                isAirplaneMode = true,
-            )
+            return CarrierIdentity.airplaneMode()
         }
 
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-            ?: return CarrierIdentity(
-                displayName = "No Service",
-                hasCellularService = false,
-                isAirplaneMode = false,
-            )
+            ?: return CarrierIdentity.noService()
 
         val pinnedTm = resolvePinnedTelephonyManager(tm)
 
         val serviceState = readServiceState(pinnedTm ?: tm)
         if (serviceState != null && serviceState.state != ServiceState.STATE_IN_SERVICE) {
-            return CarrierIdentity(
-                displayName = "No Service",
-                hasCellularService = false,
-                isAirplaneMode = false,
-            )
+            return CarrierIdentity.noService()
         }
 
         val managers = listOfNotNull(pinnedTm, tm)
@@ -85,11 +74,7 @@ class NetworkInfoRepository(private val context: Context) {
 
         val displayName = CarrierDirectory.nameFor(context, mccMnc, countryIso) ?: rawNetworkName
         if (displayName.isNullOrBlank()) {
-            return CarrierIdentity(
-                displayName = "No Service",
-                hasCellularService = false,
-                isAirplaneMode = false,
-            )
+            return CarrierIdentity.noService()
         }
 
         val isRoaming = try {
@@ -157,7 +142,7 @@ class NetworkInfoRepository(private val context: Context) {
         )
     }
 
-    fun getCarrierName(): String = getCarrierIdentity().displayName
+    fun getCarrierName(): String = getCarrierIdentity().displayLabel(context)
 
     private fun readMobileNetworkType(manager: TelephonyManager): String? =
         try {
@@ -225,116 +210,36 @@ class NetworkInfoRepository(private val context: Context) {
     fun getWifiStatusBlocking(timeoutMs: Long = 1000L): WifiStatus {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return WifiStatus(connected = false)
-
-        if (!isWifiConnected(cm)) {
+        val network = cm.activeNetwork ?: return WifiStatus(connected = false)
+        val capabilities = cm.getNetworkCapabilities(network)
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
             return WifiStatus(connected = false)
         }
 
-        var ssid: String? = null
-        var frequencyMhz: Int? = null
-        var mloLinks: List<WifiLinkInfo> = emptyList()
-
-        fun absorbWifiInfo(info: WifiInfo?) {
-            if (info == null) return
-            if (ssid == null) ssid = WifiChannelMapper.cleanSsid(info.ssid)
-            if (frequencyMhz == null) frequencyMhz = info.frequency.takeIf { it > 0 }
-            if (mloLinks.isEmpty()) {
-                mloLinks = extractMloLinks(info)
-            }
+        // A VPN can report the Wi-Fi transport of its underlying connection. Its Network
+        // will not be delivered by the physical Wi-Fi callback.
+        val wifiNetwork = network.takeUnless {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
-
-        fun needsMoreInfo(): Boolean =
-            ssid == null ||
-                frequencyMhz == null ||
-                mloLinks.isEmpty()
-
-        val activeInfo = cm.activeNetwork?.let {
-            cm.getNetworkCapabilities(it)?.transportInfo as? WifiInfo
-        }
-        absorbWifiInfo(activeInfo)
-
-        if (needsMoreInfo()) {
-            absorbWifiInfo(fetchWifiInfoWithLocationFlag(cm, timeoutMs))
-        }
-
-        if (needsMoreInfo()) {
-            try {
-                @Suppress("DEPRECATION")
-                val legacyInfo = (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
-                    ?.connectionInfo
-                absorbWifiInfo(legacyInfo)
-            } catch (_: SecurityException) {
-                // Location permission not granted yet.
-            }
-        }
-
-        var channelInfo = frequencyMhz?.let(WifiChannelMapper::fromFrequencyMhz)
-        if (frequencyMhz == null && mloLinks.isNotEmpty()) {
-            val primaryLink = mloLinks.first()
-            frequencyMhz = primaryLink.frequencyMhz
-            channelInfo = WifiChannelInfo(primaryLink.channel, primaryLink.band)
-        }
-
-        return WifiStatus(
-            connected = true,
-            ssid = ssid,
-            frequencyMhz = frequencyMhz,
-            channelInfo = channelInfo,
-            mloLinks = mloLinks,
+        return resolveConnectedWifiStatus(
+            activeInfo = capabilities.transportInfo as? WifiInfo,
+            locationInfo = { fetchWifiInfoWithLocationFlag(cm, wifiNetwork, timeoutMs) },
+            legacyInfo = {
+                try {
+                    @Suppress("DEPRECATION")
+                    (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+                        ?.connectionInfo
+                } catch (_: SecurityException) {
+                    null
+                }
+            },
         )
     }
-
-    /**
-     * Extracts active and idle Wi-Fi 7 MLO links from [wifiInfo], deduplicated and sorted with
-     * active links first followed by ascending frequency.
-     */
-    private fun extractMloLinks(wifiInfo: WifiInfo): List<WifiLinkInfo> {
-        val rawLinks = wifiInfo.associatedMloLinks.ifEmpty { wifiInfo.affiliatedMloLinks }
-        if (rawLinks.isEmpty()) return emptyList()
-
-        val deduplicated = linkedMapOf<Pair<String, Int>, WifiLinkInfo>()
-        for (link in rawLinks) {
-            val state = when (link.state) {
-                MloLink.MLO_LINK_STATE_ACTIVE -> WifiLinkState.ACTIVE
-                MloLink.MLO_LINK_STATE_IDLE -> WifiLinkState.IDLE
-                MloLink.MLO_LINK_STATE_UNASSOCIATED -> WifiLinkState.UNASSOCIATED
-                else -> WifiLinkState.UNKNOWN
-            }
-            if (state != WifiLinkState.ACTIVE && state != WifiLinkState.IDLE) continue
-
-            val band = WifiChannelMapper.bandLabelFromScanResultBand(link.band) ?: continue
-            val channel = link.channel.takeIf { it > 0 } ?: continue
-            val linkInfo = WifiLinkInfo(
-                linkId = link.linkId.takeIf { it >= 0 },
-                channel = channel,
-                band = band,
-                frequencyMhz = WifiChannelMapper.toFrequencyMhz(channel, band),
-                state = state,
-            )
-
-            val key = band to channel
-            val existing = deduplicated[key]
-            if (existing == null || (existing.state != WifiLinkState.ACTIVE && state == WifiLinkState.ACTIVE)) {
-                deduplicated[key] = linkInfo
-            }
-        }
-
-        return deduplicated.values.sortedWith(
-            compareBy<WifiLinkInfo> { it.state != WifiLinkState.ACTIVE }
-                .thenBy { it.frequencyMhz ?: Int.MAX_VALUE }
-                .thenBy { it.channel },
-        )
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun isWifiConnected(cm: ConnectivityManager): Boolean =
-        cm.activeNetwork?.let {
-            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-        } == true
 
     @SuppressLint("MissingPermission")
     private fun fetchWifiInfoWithLocationFlag(
         cm: ConnectivityManager,
+        target: Network?,
         timeoutMs: Long,
     ): WifiInfo? {
         val resultRef = AtomicReference<WifiInfo?>(null)
@@ -345,11 +250,16 @@ class NetworkInfoRepository(private val context: Context) {
 
         val callback = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (target != null && network != target) return
                 val info = capabilities.transportInfo as? WifiInfo
                 if (info != null) {
                     resultRef.compareAndSet(null, info)
                     latch.countDown()
                 }
+            }
+
+            override fun onLost(network: Network) {
+                if (network == target) latch.countDown()
             }
         }
 
@@ -357,7 +267,7 @@ class NetworkInfoRepository(private val context: Context) {
             cm.registerNetworkCallback(request, callback)
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
             resultRef.get()
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
             null
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -365,9 +275,100 @@ class NetworkInfoRepository(private val context: Context) {
         } finally {
             try {
                 cm.unregisterNetworkCallback(callback)
-            } catch (_: IllegalArgumentException) {
+            } catch (_: RuntimeException) {
                 // Already unregistered or registration failed.
             }
         }
     }
+}
+
+/** Resolves connection details with one optional location-aware probe for redaction or MLO. */
+internal fun resolveConnectedWifiStatus(
+    activeInfo: WifiInfo?,
+    locationInfo: () -> WifiInfo?,
+    legacyInfo: () -> WifiInfo?,
+): WifiStatus {
+    var ssid: String? = null
+    var frequencyMhz: Int? = null
+    var mloLinks: List<WifiLinkInfo> = emptyList()
+
+    fun absorbWifiInfo(info: WifiInfo?) {
+        if (info == null) return
+        if (ssid == null) ssid = WifiChannelMapper.cleanSsid(info.ssid)
+        if (frequencyMhz == null) frequencyMhz = info.frequency.takeIf { it > 0 }
+        if (mloLinks.isEmpty()) {
+            mloLinks = extractMloLinks(info)
+        }
+    }
+
+    fun missingConnectionDetails(): Boolean = ssid == null || frequencyMhz == null
+    absorbWifiInfo(activeInfo)
+
+    val knownSingleLinkStandard = activeInfo?.wifiStandard?.let { standard ->
+        standard in ScanResult.WIFI_STANDARD_LEGACY until ScanResult.WIFI_STANDARD_11BE
+    } == true
+    if (missingConnectionDetails() || (mloLinks.isEmpty() && !knownSingleLinkStandard)) {
+        absorbWifiInfo(locationInfo())
+    }
+
+    if (missingConnectionDetails()) {
+        absorbWifiInfo(legacyInfo())
+    }
+
+    var channelInfo = frequencyMhz?.let(WifiChannelMapper::fromFrequencyMhz)
+    if (frequencyMhz == null && mloLinks.isNotEmpty()) {
+        val primaryLink = mloLinks.first()
+        frequencyMhz = primaryLink.frequencyMhz
+        channelInfo = WifiChannelInfo(primaryLink.channel, primaryLink.band)
+    }
+
+    return WifiStatus(
+        connected = true,
+        ssid = ssid,
+        frequencyMhz = frequencyMhz,
+        channelInfo = channelInfo,
+        mloLinks = mloLinks,
+    )
+}
+
+/**
+ * Extracts active and idle Wi-Fi 7 MLO links from [wifiInfo], deduplicated and sorted with
+ * active links first followed by ascending frequency.
+ */
+private fun extractMloLinks(wifiInfo: WifiInfo): List<WifiLinkInfo> {
+    val rawLinks = wifiInfo.associatedMloLinks.ifEmpty { wifiInfo.affiliatedMloLinks }
+    if (rawLinks.isEmpty()) return emptyList()
+
+    val deduplicated = linkedMapOf<Pair<String, Int>, WifiLinkInfo>()
+    for (link in rawLinks) {
+        val state = when (link.state) {
+            MloLink.MLO_LINK_STATE_ACTIVE -> WifiLinkState.ACTIVE
+            MloLink.MLO_LINK_STATE_IDLE -> WifiLinkState.IDLE
+            MloLink.MLO_LINK_STATE_UNASSOCIATED -> WifiLinkState.UNASSOCIATED
+            else -> WifiLinkState.UNKNOWN
+        }
+        if (state != WifiLinkState.ACTIVE && state != WifiLinkState.IDLE) continue
+
+        val band = WifiChannelMapper.bandLabelFromScanResultBand(link.band) ?: continue
+        val channel = link.channel.takeIf { it > 0 } ?: continue
+        val linkInfo = WifiLinkInfo(
+            linkId = link.linkId.takeIf { it >= 0 },
+            channel = channel,
+            band = band,
+            frequencyMhz = WifiChannelMapper.toFrequencyMhz(channel, band),
+            state = state,
+        )
+
+        val key = band to channel
+        val existing = deduplicated[key]
+        if (existing == null || (existing.state != WifiLinkState.ACTIVE && state == WifiLinkState.ACTIVE)) {
+            deduplicated[key] = linkInfo
+        }
+    }
+
+    return deduplicated.values.sortedWith(
+        compareBy<WifiLinkInfo> { it.state != WifiLinkState.ACTIVE }
+            .thenBy { it.frequencyMhz ?: Int.MAX_VALUE }
+            .thenBy { it.channel },
+    )
 }
