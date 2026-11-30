@@ -2,10 +2,8 @@ package com.example.androidappbuild.widget
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -17,7 +15,7 @@ import com.example.androidappbuild.network.MobileNetworkTypeObserver
 import com.example.androidappbuild.network.WifiChannelMapper
 
 /**
- * Registers and unregisters persistent in-process network callbacks, an airplane-mode receiver,
+ * Registers and unregisters persistent in-process network callbacks
  * and smart single-shot OS [PendingIntent] fallbacks for inactive transports so the widget wakes
  * on connectivity changes without polling.
  */
@@ -37,8 +35,6 @@ object WidgetNetworkMonitor {
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var cellularCallback: ConnectivityManager.NetworkCallback? = null
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
-    private var airplaneModeReceiver: BroadcastReceiver? = null
-    private var airplaneModeContext: Context? = null
 
     @Volatile
     private var lastSeenWifiSignature: String? = null
@@ -96,30 +92,6 @@ object WidgetNetworkMonitor {
                 }
             }
 
-            if (airplaneModeReceiver == null) {
-                val receiver = object : BroadcastReceiver() {
-                    override fun onReceive(ctx: Context, intent: Intent) {
-                        if (intent.action == Intent.ACTION_AIRPLANE_MODE_CHANGED) {
-                            val enabled = intent.getBooleanExtra("state", false)
-                            Log.d(TAG, "WidgetNetworkMonitor: airplane mode changed (enabled=$enabled)")
-                            WidgetRefreshScheduler.scheduleDebouncedRefresh(appContext)
-                        }
-                    }
-                }
-                try {
-                    appContext.registerReceiver(
-                        receiver,
-                        IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED),
-                        Context.RECEIVER_NOT_EXPORTED,
-                    )
-                    airplaneModeReceiver = receiver
-                    airplaneModeContext = appContext
-                    Log.d(TAG, "WidgetNetworkMonitor: registered airplane mode receiver")
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "WidgetNetworkMonitor: failed to register airplane mode receiver", e)
-                }
-            }
-
             if (armPendingIntents) {
                 armPendingIntentsLocked(appContext, cm)
             }
@@ -161,21 +133,10 @@ object WidgetNetworkMonitor {
                 defaultNetworkCallback = null
             }
 
-            airplaneModeReceiver?.let { receiver ->
-                val targetContext = airplaneModeContext ?: appContext
-                try {
-                    targetContext.unregisterReceiver(receiver)
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "WidgetNetworkMonitor: failed to unregister airplane mode receiver", e)
-                }
-                airplaneModeReceiver = null
-                airplaneModeContext = null
-            }
-
             for ((_, requestCode) in monitoredTransports) {
                 cancelPendingIntent(appContext, cm, requestCode)
             }
-            Log.d(TAG, "WidgetNetworkMonitor: unregistered all network callbacks and receivers")
+            Log.d(TAG, "WidgetNetworkMonitor: unregistered all network callbacks")
         }
     }
 

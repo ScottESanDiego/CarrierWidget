@@ -4,6 +4,7 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.net.wifi.WifiInfo
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.androidappbuild.widget.WidgetNetworkMonitor
@@ -69,6 +70,24 @@ class WidgetRefreshSchedulerTest {
 
         assertNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.REFRESH_JOB_ID))
         assertTrue(jobScheduler.allPendingJobs.none { it.id == WidgetRefreshScheduler.REFRESH_JOB_ID })
+    }
+
+    @Test
+    fun `airplane mode watch observes only the system setting and can be rearmed`() {
+        val jobId = WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID
+        WidgetRefreshScheduler.ensureAirplaneModeWatch(context)
+        WidgetRefreshScheduler.ensureAirplaneModeWatch(context)
+
+        val watch = checkNotNull(jobScheduler.getPendingJob(jobId))
+        val trigger = checkNotNull(watch.triggerContentUris).single()
+        assertEquals(Settings.Global.getUriFor(Settings.Global.AIRPLANE_MODE_ON), trigger.uri)
+        assertEquals(0, trigger.flags)
+        assertEquals(500L, watch.triggerContentUpdateDelay)
+        assertEquals(1_000L, watch.triggerContentMaxDelay)
+        assertNull(watch.requiredNetwork)
+        assertFalse(watch.isPeriodic)
+        assertTrue(WidgetRefreshScheduler.rearmAirplaneModeWatch(context))
+        assertEquals(listOf(jobId), jobScheduler.allPendingJobs.map { it.id })
     }
 
     @Test

@@ -22,6 +22,7 @@ class WidgetRefreshJobService : JobService() {
         Log.d(TAG, "WidgetRefreshJobService: onStartJob job=$jobId widgetCount=$widgetCount")
         if (widgetCount == 0) {
             WidgetRefreshScheduler.cancelMaintenance(this)
+            WidgetRefreshScheduler.cancelAirplaneModeWatch(this)
             WidgetNetworkMonitor.unregister(this)
             return false
         }
@@ -35,6 +36,9 @@ class WidgetRefreshJobService : JobService() {
         }
 
         runningJobs[jobId] = params
+        if (jobId != WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID) {
+            WidgetRefreshScheduler.ensureAirplaneModeWatch(this)
+        }
         val retryIfUnscheduled = if (maintenance) {
             // A different ID lets the next check survive process death during this refresh.
             !WidgetRefreshScheduler.scheduleNextMaintenance(this, jobId)
@@ -52,6 +56,7 @@ class WidgetRefreshJobService : JobService() {
         params ?: return false
         val jobId = params.jobId
         if (runningJobs.remove(jobId) == null) return false
+        if (jobId == WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID) return widgetCount() > 0
         if (!WidgetRefreshScheduler.isMaintenanceJob(jobId)) return true
         return widgetCount() > 0 &&
             !WidgetRefreshScheduler.hasScheduledMaintenanceSuccessor(this, jobId)
@@ -62,7 +67,14 @@ class WidgetRefreshJobService : JobService() {
             val jobId = params.jobId
             if (runningJobs[jobId] === params) {
                 runningJobs.remove(jobId)
-                val reschedule = retry && widgetCount() > 0
+                val hasWidgets = widgetCount() > 0
+                if (jobId == WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID && hasWidgets) {
+                    // Replacing the completed content job carries changes made while it ran into the next watch.
+                    if (WidgetRefreshScheduler.rearmAirplaneModeWatch(this)) return@post
+                    jobFinished(params, true)
+                    return@post
+                }
+                val reschedule = retry && hasWidgets
                 Log.d(TAG, "WidgetRefreshJobService: jobFinished job=$jobId reschedule=$reschedule")
                 jobFinished(params, reschedule)
             }

@@ -75,7 +75,7 @@ AndroidAppbuild/
         │   │   │   ├── CarrierWidgetProvider.kt            # AppWidgetProvider, RemoteViews builder, async logo upgrade
         │   │   │   ├── WidgetNetworkMonitor.kt             # Wi-Fi, cellular and default-network callbacks, airplane receiver, PendingIntent fallback
         │   │   │   ├── WidgetPreferences.kt                # Persistent SharedPreferences for widget icon settings (greyscale & SIM provider icon)
-        │   │   │   ├── WidgetRefreshScheduler.kt           # Debounced refresh (4201) and alternating maintenance jobs (4202/4203)
+        │   │   │   ├── WidgetRefreshScheduler.kt           # Debounced refresh (4201), maintenance (4202/4203), Airplane Mode watch (4204)
         │   │   │   ├── WidgetRefreshJobService.kt          # Executes non-forced refreshes and schedules maintenance successors
         │   │   │   └── WidgetStateStore.kt                 # SharedPreferences length-prefixed state fingerprint diffing
         │   │   └── ui/
@@ -200,14 +200,17 @@ Connectivity / Telephony / OS Events
   │       └──► CarrierWidgetProvider.updateAsync() -> performWidgetUpdate(force = true)
   │
   └── Debounced (3s minimum delay, 8s requested deadline):
-        Wi-Fi, cellular, default-network and airplane-mode callbacks
+        Wi-Fi, cellular, and default-network callbacks
         PendingIntent network availability fallback and manifest broadcasts
           └──► Job 4201
 
 One-shot maintenance (60s minimum delay, 120s requested deadline)
   └──► Job 4202 or 4203 ──► schedule the other ID before refreshing
 
-Both paths ──► WidgetRefreshJobService ──► restore missing listeners and read current state
+Airplane Mode setting changes
+  └──► Job 4204 ──► refresh, then replace the job to keep watching
+
+All paths ──► WidgetRefreshJobService ──► restore missing listeners and read current state
   ├── Unchanged snapshot ──► skip RemoteViews and logo work
   └── Changed snapshot ──► publish RemoteViews, save fingerprint, then check for a logo upgrade
 ```
@@ -217,9 +220,9 @@ Both paths ──► WidgetRefreshJobService ──► restore missing listeners
   - Registers two **separate** persistent in-process `ConnectivityManager.NetworkCallback`s, both scoped with `NET_CAPABILITY_INTERNET` (preventing background IMS-only `MMTEL` cellular networks from triggering wakeup loops): Wi-Fi (`TRANSPORT_WIFI` with `FLAG_INCLUDE_LOCATION_INFO`) and Cellular (`TRANSPORT_CELLULAR`).
   - **In-process RSSI/bandwidth suppression:** Wi-Fi `onCapabilitiesChanged` computes a lightweight `wifiCapabilitiesSignature` (cleaned SSID, positive frequency, active/idle MLO links) and silently drops unchanged callbacks without logging or scheduling a job; Cellular only handles `onAvailable` and `onLost` (omitting `onCapabilitiesChanged`).
   - The default-network callback detects a change to the network used by the app, including a switch from Wi-Fi to already-connected cellular data. It feeds the existing debounced refresh.
-  - Registers a dynamic `BroadcastReceiver` (`Context.RECEIVER_NOT_EXPORTED`) for `Intent.ACTION_AIRPLANE_MODE_CHANGED`.
   - **Smart single-shot `PendingIntent` fallback:** Inspects `cm.activeNetwork` capabilities for `TRANSPORT_WIFI` (`REQUEST_CODE_WIFI = 4210`) and `TRANSPORT_CELLULAR` (`REQUEST_CODE_CELLULAR = 4211`) with `NET_CAPABILITY_INTERNET`. Arms a `PendingIntent` (`ACTION_NETWORK_EVENT`, also requiring `NET_CAPABILITY_INTERNET`) **only for transports that are currently inactive** during `onEnabled`/`onUpdate`/`BOOT_COMPLETED`/`MY_PACKAGE_REPLACED` or when a transport drops in `onLost` (never re-arming on routine `performWidgetUpdate` runs), and cancels any armed `PendingIntent` for active transports to prevent immediate re-fire loops.
-  - `onDisabled()` unregisters callbacks, receivers, and `PendingIntent`s, cancels all three job IDs, and clears `WidgetStateStore`.
+  - `onDisabled()` unregisters callbacks and `PendingIntent`s, cancels jobs `4201` through `4204`, and clears `WidgetStateStore`.
+- **Airplane Mode watch** observes the `Settings.Global.AIRPLANE_MODE_ON` content URI through `JobScheduler`. Android can start job `4204` independently of the app’s process. The service replaces the completed job with the same ID to carry changes that occurred during refresh into the next watch.
 - **Maintenance jobs** use alternating IDs so the next check can be queued before the current refresh starts. Widget setup, boot, package replacement, and normal refreshes can restart a missing schedule. The job runs offline and leaves an unchanged snapshot alone. Android may defer it beyond the requested deadline during idle or when job quotas apply.
 - **`WidgetPreferences` & Long-press Widget Settings:**
   - `res/xml/carrier_widget_info.xml` declares `android:configure="com.example.androidappbuild.MainActivity"` and `android:widgetFeatures="reconfigurable|configuration_optional"`, and `AndroidManifest.xml` adds an `APPWIDGET_CONFIGURE` intent filter on `MainActivity` (which sets `RESULT_OK` with `EXTRA_APPWIDGET_ID` when launched from the launcher's long-press **Settings** action).
@@ -295,11 +298,11 @@ Both paths ──► WidgetRefreshJobService ──► restore missing listeners
 All app components log under tag `AndroidAppbuild`. Run `./dev logcat` (equivalent to `adb logcat -s AndroidAppbuild:V AndroidRuntime:E`).
 
 Key log signatures to look for:
-- `WidgetNetworkMonitor: registered in-process Wi-Fi callback` / `Cellular callback` / `airplane mode receiver`
+- `WidgetNetworkMonitor: registered in-process Wi-Fi callback` / `Cellular callback`
 - `WidgetNetworkMonitor: armed PendingIntent fallback for transport=<type>`
-- `WidgetNetworkMonitor: Wi-Fi onAvailable` / `onLost` / `Wi-Fi capabilities changed` / `Cellular onAvailable` / `onLost` / `airplane mode changed (enabled=...)`
+- `WidgetNetworkMonitor: Wi-Fi onAvailable` / `onLost` / `Wi-Fi capabilities changed` / `Cellular onAvailable` / `onLost`
 - `WidgetRefreshScheduler: scheduled debounced refresh job=4201 result=1`
-- Maintenance scheduling and run logs for job IDs `4202` and `4203`. Check the logged schedule result and the time between job starts to diagnose deferral.
+- Maintenance jobs use IDs `4202` and `4203`. Look for `armed airplane mode watch job=4204` and `onStartJob job=4204` to verify Airplane Mode updates.
 - `CarrierWidgetProvider: update skipped (unchanged) carrier=...`
 - `CarrierWidgetProvider: update applied carrier=... hasCell=... airplane=... wifiConnected=... ssid=...`
 - `RemoteCarrierLogoFetcher: fetching logo for '...' (country=...)` → `hit tier=Wikidata|iTunes|Commons` / `NotFound` / `NetworkError` / `skipping fetch`
@@ -311,7 +314,7 @@ Run any of these via `./dev adb shell "<cmd>"` (prefix with `ANDROID_SERIAL=<ser
 # 1. Inspect bound AppWidget instances, sizes, and provider metadata
 ./dev adb shell "dumpsys appwidget | grep -A 25 androidappbuild"
 
-# 2. Check pending and recent refresh jobs (4201, 4202, 4203)
+# 2. Check pending and recent refresh jobs (4201–4204)
 ./dev adb shell "dumpsys jobscheduler | grep -A 25 androidappbuild"
 
 # 3. Inspect active network capabilities & Wi-Fi 7 MLO links
@@ -335,7 +338,7 @@ Run any of these via `./dev adb shell "<cmd>"` (prefix with `ANDROID_SERIAL=<ser
 2. **Robolectric `@GraphicsMode(GraphicsMode.Mode.NATIVE)`:** Any Robolectric test that inspects rendered `Bitmap` pixels, alpha channels, or PNG encode/decode (`ProviderLogoCacheTest`, `RemoteCarrierLogoFetcherTest`) must annotate the test class with `@GraphicsMode(GraphicsMode.Mode.NATIVE)` and `@Config(sdk = [37])`. `app/build.gradle.kts` also passes `--add-opens=java.base/jdk.internal.access=ALL-UNNAMED` to unit test JVMs for Java 21 compatibility.
 3. **`NetworkRequest.Builder().addTransportType()` uses AND semantics:** Chaining `.addTransportType(TRANSPORT_WIFI).addTransportType(TRANSPORT_CELLULAR)` on one builder requires a single network with *both* transports simultaneously (which never matches). Always register separate Wi-Fi and Cellular requests.
 4. **Single-shot `PendingIntent` network callbacks:** `ConnectivityManager.registerNetworkCallback(request, pendingIntent)` fires immediately if a matching network is already active and is one-shot. Only arm `PendingIntent` fallbacks for *inactive* transports (as `WidgetNetworkMonitor` does) or you will create a wakeup loop.
-5. **Manifest-declared `ACTION_AIRPLANE_MODE_CHANGED` restrictions:** Android restricts implicit broadcast delivery to manifest receivers; register `ACTION_AIRPLANE_MODE_CHANGED` dynamically with `Context.RECEIVER_NOT_EXPORTED`.
+5. **Airplane Mode broadcasts can be deferred:** Android may queue dynamic broadcasts while the app is cached. The companion app listens while visible, and the widget uses the system-scheduled setting watch.
 6. **Wi-Fi SSID redaction:** Without `ACCESS_FINE_LOCATION` (foreground) and `ACCESS_BACKGROUND_LOCATION` (background widget updates), Android returns `<unknown ssid>`. `NetworkCallback`s that read `WifiInfo` must also pass `ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO`.
 
 ---

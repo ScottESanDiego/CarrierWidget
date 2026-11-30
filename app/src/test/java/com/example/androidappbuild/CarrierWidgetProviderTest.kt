@@ -481,12 +481,14 @@ class CarrierWidgetProviderTest {
         provider.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertNotNull(jobScheduler.getPendingJob(firstJobId))
         assertNull(jobScheduler.getPendingJob(alternateJobId))
+        assertNotNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID))
 
         assertTrue(WidgetRefreshScheduler.scheduleNextMaintenance(context, firstJobId))
         assertNotNull(jobScheduler.getPendingJob(alternateJobId))
         provider.onDisabled(context)
         assertNull(jobScheduler.getPendingJob(firstJobId))
         assertNull(jobScheduler.getPendingJob(alternateJobId))
+        assertNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID))
     }
 
     @Test

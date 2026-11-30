@@ -45,6 +45,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         WidgetNetworkMonitor.unregister(context)
         WidgetRefreshScheduler.cancelPendingRefresh(context)
         WidgetRefreshScheduler.cancelMaintenance(context)
+        WidgetRefreshScheduler.cancelAirplaneModeWatch(context)
         WidgetStateStore(context).clear()
     }
 
@@ -95,6 +96,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
                 WidgetNetworkMonitor.register(context)
                 WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
                 WidgetRefreshScheduler.ensureMaintenanceScheduled(context)
+                WidgetRefreshScheduler.ensureAirplaneModeWatch(context)
             }
         }
     }
@@ -107,7 +109,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         force: Boolean = true,
     ) {
         val appContext = context.applicationContext ?: context
-        ensureMaintenanceForBoundWidgets(appContext)
+        ensureBackgroundJobsForBoundWidgets(appContext)
         val pendingResult = goAsync()
         executor.execute {
             try {
@@ -144,16 +146,17 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         ): Boolean = force || stateStore.hasMeaningfulChange(snapshot, settings)
 
         fun refreshAllWidgets(context: Context) {
-            ensureMaintenanceForBoundWidgets(context)
+            ensureBackgroundJobsForBoundWidgets(context)
             refreshWidgets(context, force = true)
         }
 
-        private fun ensureMaintenanceForBoundWidgets(context: Context) {
+        private fun ensureBackgroundJobsForBoundWidgets(context: Context) {
             val appContext = context.applicationContext ?: context
             val ensure = Runnable {
                 val provider = ComponentName(appContext, CarrierWidgetProvider::class.java)
                 if (AppWidgetManager.getInstance(appContext).getAppWidgetIds(provider).isNotEmpty()) {
                     WidgetRefreshScheduler.ensureMaintenanceScheduled(appContext)
+                    WidgetRefreshScheduler.ensureAirplaneModeWatch(appContext)
                 }
             }
             // Check on the same thread that handles cancellation when the last widget is removed.

@@ -4,6 +4,7 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.provider.Settings
 import android.util.Log
 
 /**
@@ -18,6 +19,32 @@ object WidgetRefreshScheduler {
     const val MAINTENANCE_ALTERNATE_JOB_ID = 4203
     const val MAINTENANCE_MIN_LATENCY_MS = 60_000L
     const val MAINTENANCE_OVERRIDE_DEADLINE_MS = 120_000L
+    const val AIRPLANE_MODE_JOB_ID = 4204
+
+    @Synchronized
+    fun ensureAirplaneModeWatch(context: Context) {
+        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+        if (scheduler.getPendingJob(AIRPLANE_MODE_JOB_ID) == null) {
+            rearmAirplaneModeWatch(context)
+        }
+    }
+
+    fun rearmAirplaneModeWatch(context: Context): Boolean {
+        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
+        val settingUri = Settings.Global.getUriFor(Settings.Global.AIRPLANE_MODE_ON)
+        val job = JobInfo.Builder(AIRPLANE_MODE_JOB_ID, ComponentName(context, WidgetRefreshJobService::class.java))
+            .addTriggerContentUri(JobInfo.TriggerContentUri(settingUri, 0))
+            .setTriggerContentUpdateDelay(500L)
+            .setTriggerContentMaxDelay(1_000L)
+            .build()
+        val result = scheduler.schedule(job)
+        Log.d(TAG, "WidgetRefreshScheduler: armed airplane mode watch job=$AIRPLANE_MODE_JOB_ID result=$result")
+        return result == JobScheduler.RESULT_SUCCESS
+    }
+
+    fun cancelAirplaneModeWatch(context: Context) {
+        context.getSystemService(JobScheduler::class.java)?.cancel(AIRPLANE_MODE_JOB_ID)
+    }
 
     fun scheduleDebouncedRefresh(context: Context) {
         val appContext = context.applicationContext ?: context
