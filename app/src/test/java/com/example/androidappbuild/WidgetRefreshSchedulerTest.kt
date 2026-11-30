@@ -15,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -33,6 +34,7 @@ class WidgetRefreshSchedulerTest {
         context = ApplicationProvider.getApplicationContext()
         jobScheduler = context.getSystemService(JobScheduler::class.java)!!
         jobScheduler.cancelAll()
+        WidgetRefreshScheduler.cancelPendingRefresh(context)
     }
 
     @Test
@@ -50,6 +52,7 @@ class WidgetRefreshSchedulerTest {
     @Test
     fun `three rapid scheduleDebouncedRefresh calls coalesce into one pending job`() {
         WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+        val first = checkNotNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.REFRESH_JOB_ID))
         WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
         WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
 
@@ -57,19 +60,69 @@ class WidgetRefreshSchedulerTest {
             it.id == WidgetRefreshScheduler.REFRESH_JOB_ID
         }
         assertEquals(1, pending.size)
+        assertSame(first, pending.single())
         assertEquals(3_000L, pending.single().minLatencyMillis)
         assertEquals(8_000L, pending.single().maxExecutionDelayMillis)
+    }
+
+    @Test
+    fun `events during a refresh queue one successor without replacing the running job`() {
+        val initialId = WidgetRefreshScheduler.REFRESH_JOB_ID
+        val successorId = WidgetRefreshScheduler.REFRESH_ALTERNATE_JOB_ID
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+        val initial = checkNotNull(jobScheduler.getPendingJob(initialId))
+        WidgetRefreshScheduler.onDebouncedRefreshStarted(initialId)
+
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+        val successor = checkNotNull(jobScheduler.getPendingJob(successorId))
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+
+        assertSame(initial, jobScheduler.getPendingJob(initialId))
+        assertSame(successor, jobScheduler.getPendingJob(successorId))
+        assertEquals(3_000L, successor.minLatencyMillis)
+        assertEquals(8_000L, successor.maxExecutionDelayMillis)
+        assertFalse(WidgetRefreshScheduler.onDebouncedRefreshStopped(context, initialId, hasWidgets = true))
+    }
+
+    @Test
+    fun `a late event still queues a refresh before Android acknowledges completion`() {
+        val initialId = WidgetRefreshScheduler.REFRESH_JOB_ID
+        val successorId = WidgetRefreshScheduler.REFRESH_ALTERNATE_JOB_ID
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+        WidgetRefreshScheduler.onDebouncedRefreshStarted(initialId)
+        assertFalse(WidgetRefreshScheduler.onDebouncedRefreshCompleted(context, initialId, hasWidgets = true))
+
+        // The completed job is still visible through JobScheduler until its acknowledgement.
+        assertNotNull(jobScheduler.getPendingJob(initialId))
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+        assertNotNull(jobScheduler.getPendingJob(successorId))
+    }
+
+    @Test
+    fun `overlapping refreshes ask Android to retry if neither slot can accept a new request`() {
+        val initialId = WidgetRefreshScheduler.REFRESH_JOB_ID
+        val successorId = WidgetRefreshScheduler.REFRESH_ALTERNATE_JOB_ID
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+        WidgetRefreshScheduler.onDebouncedRefreshStarted(initialId)
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+        WidgetRefreshScheduler.onDebouncedRefreshStarted(successorId)
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
+
+        assertTrue(WidgetRefreshScheduler.onDebouncedRefreshCompleted(context, initialId, hasWidgets = true))
+        assertFalse(WidgetRefreshScheduler.onDebouncedRefreshCompleted(context, successorId, hasWidgets = true))
     }
 
     @Test
     fun `cancelPendingRefresh removes scheduled refresh job`() {
         WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
         assertNotNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.REFRESH_JOB_ID))
+        WidgetRefreshScheduler.onDebouncedRefreshStarted(WidgetRefreshScheduler.REFRESH_JOB_ID)
+        WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
 
         WidgetRefreshScheduler.cancelPendingRefresh(context)
 
         assertNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.REFRESH_JOB_ID))
-        assertTrue(jobScheduler.allPendingJobs.none { it.id == WidgetRefreshScheduler.REFRESH_JOB_ID })
+        assertTrue(jobScheduler.allPendingJobs.none { WidgetRefreshScheduler.isDebouncedRefresh(it.id) })
     }
 
     @Test

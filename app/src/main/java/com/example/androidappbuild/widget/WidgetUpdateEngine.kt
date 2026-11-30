@@ -11,16 +11,16 @@ import com.example.androidappbuild.logo.ProviderLogoCache
 import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.network.NetworkInfoRepository
 import com.example.androidappbuild.network.NetworkSnapshot
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /** Serializes local widget updates. Remote artwork uses its own job and executor. */
 internal class WidgetUpdateEngine(
+    private val executor: Executor = Executors.newSingleThreadExecutor(),
     private val requestLogo: (Context, CarrierIdentity) -> Unit = { context, carrier ->
         LogoUpgradeCoordinator.request(context, carrier)
     },
 ) {
-    private val executor = Executors.newSingleThreadExecutor()
-
     fun enqueue(
         context: Context,
         force: Boolean,
@@ -33,14 +33,17 @@ internal class WidgetUpdateEngine(
             try {
                 val manager = AppWidgetManager.getInstance(appContext)
                 val provider = ComponentName(appContext, CarrierWidgetProvider::class.java)
-                val currentIds = manager.getAppWidgetIds(provider)
-                val ids = widgetIds ?: currentIds
-                if (ids.isEmpty()) return@execute
+                fun matchingWidgetIds(bound: IntArray): List<Int> =
+                    bound.filter { widgetIds == null || it in widgetIds }
 
-                WidgetNetworkMonitor.register(appContext, armPendingIntents = false)
+                if (matchingWidgetIds(manager.getAppWidgetIds(provider)).isEmpty()) return@execute
+                CarrierWidgetProvider.ensureNetworkMonitoring(appContext, armPendingIntents = false)
                 val snapshot = NetworkInfoRepository(appContext).getNetworkSnapshotBlocking()
                 val settings = WidgetPreferences(appContext).getSettings()
-                val publishesAllWidgets = currentIds.isNotEmpty() && currentIds.all(ids::contains)
+                val currentIds = manager.getAppWidgetIds(provider)
+                val ids = matchingWidgetIds(currentIds)
+                if (ids.isEmpty()) return@execute
+                val publishesAllWidgets = currentIds.size == ids.size
                 applySnapshot(appContext, snapshot, settings, force, publishesAllWidgets) { bitmap ->
                     for (widgetId in ids) {
                         val options = optionsOverride ?: manager.getAppWidgetOptions(widgetId)

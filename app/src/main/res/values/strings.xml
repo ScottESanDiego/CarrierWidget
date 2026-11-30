@@ -59,6 +59,8 @@
     <string name="status_wifi_mlo_unassociated">Unassociated</string>
     <string name="carrier_airplane_mode">Airplane Mode</string>
     <string name="carrier_no_service">No Service</string>
+    <string name="carrier_name_unavailable">Carrier name unavailable</string>
+    <string name="carrier_registration_unknown">Registration unknown</string>
     <string name="carrier_roaming">Roaming</string>
     <string name="carrier_name_with_details">%1$s (%2$s)</string>
     <string name="logo_source_remote">Official logo</string>

@@ -16,9 +16,12 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.androidappbuild.logo.LogoUpgradeCoordinator
 import com.example.androidappbuild.logo.LogoUpgradeJobService
+import com.example.androidappbuild.logo.ProviderLogoCache
+import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.widget.CarrierWidgetProvider
 import com.example.androidappbuild.widget.WidgetRefreshJobService
 import com.example.androidappbuild.widget.WidgetRefreshScheduler
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -30,7 +33,12 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.util.ReflectionHelpers
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLConnection
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -98,6 +106,46 @@ class WidgetRefreshJobServiceTest {
     }
 
     @Test
+    @Config(shadows = [HandoffArtworkJobParameters::class, RecordingArtworkNetwork::class])
+    fun `artwork job uses the newly assigned network for the next work item`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = ProviderLogoCache(context)
+        fun artworkWork(name: String): JobWorkItem = JobWorkItem.Builder()
+            .setExtras(PersistableBundle().apply {
+                putString(LogoUpgradeCoordinator.EXTRA_CACHE_KEY, cache.cacheKeyFor(CarrierIdentity(name)))
+                putString("displayName", name)
+            })
+            .build()
+
+        val firstNetwork = ShadowNetwork.newInstance(10)
+        val nextNetwork = ShadowNetwork.newInstance(20)
+        HandoffArtworkJobParameters.first = artworkWork("First Route Carrier")
+        HandoffArtworkJobParameters.second = artworkWork("Next Route Carrier")
+        HandoffArtworkJobParameters.atHandoff = CountDownLatch(1)
+        HandoffArtworkJobParameters.continueWork = CountDownLatch(1)
+        HandoffArtworkJobParameters.dequeues = 0
+        RecordingArtworkNetwork.requests.clear()
+
+        val controller = Robolectric.buildService(LogoUpgradeJobService::class.java).create()
+        try {
+            val service = controller.get()
+            val jobId = LogoUpgradeCoordinator.JOB_ID
+            assertTrue(service.onStartJob(params(jobId, firstNetwork)))
+            assertTrue(HandoffArtworkJobParameters.atHandoff.await(5, TimeUnit.SECONDS))
+            service.onNetworkChanged(params(jobId, nextNetwork))
+            HandoffArtworkJobParameters.continueWork.countDown()
+            val run = ReflectionHelpers.getField<Any>(service, "running")
+            ReflectionHelpers.getField<Future<*>>(run, "future").get(5, TimeUnit.SECONDS)
+
+            assertEquals(listOf(firstNetwork, nextNetwork), RecordingArtworkNetwork.requests.distinct())
+            assertEquals(nextNetwork, RecordingArtworkNetwork.requests.last())
+        } finally {
+            HandoffArtworkJobParameters.continueWork.countDown()
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun `stopping maintenance requests retry only when its successor is missing`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val scheduler = context.getSystemService(JobScheduler::class.java)!!
@@ -122,7 +170,7 @@ class WidgetRefreshJobServiceTest {
     }
 
     // The platform only exposes this constructor to the system.
-    private fun params(id: Int): JobParameters =
+    private fun params(id: Int, network: Network? = null): JobParameters =
         JobParameters::class.java.getConstructor(
             IBinder::class.java,
             String::class.java,
@@ -139,7 +187,7 @@ class WidgetRefreshJobServiceTest {
             Network::class.java,
         ).newInstance(
             null, null, id, PersistableBundle(), Bundle(), null, 0,
-            false, false, false, null, null, null,
+            false, false, false, null, null, network,
         )
 }
 
@@ -162,5 +210,50 @@ class BlockingArtworkJobParameters {
         lateinit var dequeued: CountDownLatch
         lateinit var interrupted: CountDownLatch
         var shouldBlock: Boolean = true
+    }
+}
+
+@Implements(JobParameters::class)
+class HandoffArtworkJobParameters {
+    @Implementation
+    protected fun dequeueWork(): JobWorkItem? = when (dequeues++) {
+        0 -> first
+        1 -> {
+            atHandoff.countDown()
+            check(continueWork.await(5, TimeUnit.SECONDS))
+            second
+        }
+        else -> null
+    }
+
+    @Implementation
+    protected fun completeWork(work: JobWorkItem) = Unit
+
+    companion object {
+        lateinit var first: JobWorkItem
+        lateinit var second: JobWorkItem
+        lateinit var atHandoff: CountDownLatch
+        lateinit var continueWork: CountDownLatch
+        var dequeues: Int = 0
+    }
+}
+
+@Implements(Network::class)
+class RecordingArtworkNetwork {
+    @RealObject private lateinit var network: Network
+
+    @Implementation
+    protected fun openConnection(url: URL): URLConnection {
+        requests.add(network)
+        return object : HttpURLConnection(url) {
+            override fun connect() = Unit
+            override fun usingProxy() = false
+            override fun disconnect() = Unit
+            override fun getResponseCode() = HTTP_UNAVAILABLE
+        }
+    }
+
+    companion object {
+        val requests = mutableListOf<Network>()
     }
 }

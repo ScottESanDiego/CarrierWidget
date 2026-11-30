@@ -30,7 +30,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        WidgetNetworkMonitor.register(context)
+        ensureNetworkMonitoring(context)
     }
 
     override fun onDisabled(context: Context) {
@@ -48,7 +48,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) {
         if (appWidgetIds.isEmpty()) return
-        WidgetNetworkMonitor.register(context)
+        ensureNetworkMonitoring(context)
         updateAsync(context, appWidgetIds, force = true)
     }
 
@@ -79,7 +79,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
             Intent.ACTION_LOCALE_CHANGED -> updateAsync(context, ids, force = true)
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                WidgetNetworkMonitor.register(context)
+                ensureNetworkMonitoring(context)
                 WidgetRefreshScheduler.scheduleDebouncedRefresh(context)
                 WidgetRefreshScheduler.ensureMaintenanceScheduled(context)
                 WidgetRefreshScheduler.ensureAirplaneModeWatch(context)
@@ -124,12 +124,24 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         }
 
         private fun ensureBackgroundJobsForBoundWidgets(context: Context) {
+            forBoundWidgets(context) { appContext ->
+                WidgetRefreshScheduler.ensureMaintenanceScheduled(appContext)
+                WidgetRefreshScheduler.ensureAirplaneModeWatch(appContext)
+            }
+        }
+
+        internal fun ensureNetworkMonitoring(context: Context, armPendingIntents: Boolean = true) {
+            forBoundWidgets(context) { appContext ->
+                WidgetNetworkMonitor.register(appContext, armPendingIntents)
+            }
+        }
+
+        private fun forBoundWidgets(context: Context, action: (Context) -> Unit) {
             val appContext = context.applicationContext ?: context
             val ensure = Runnable {
                 val provider = ComponentName(appContext, CarrierWidgetProvider::class.java)
                 if (AppWidgetManager.getInstance(appContext).getAppWidgetIds(provider).isNotEmpty()) {
-                    WidgetRefreshScheduler.ensureMaintenanceScheduled(appContext)
-                    WidgetRefreshScheduler.ensureAirplaneModeWatch(appContext)
+                    action(appContext)
                 }
             }
             // Check on the same thread that handles cancellation when the last widget is removed.
@@ -156,7 +168,7 @@ class CarrierWidgetProvider : AppWidgetProvider() {
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_carrier_status)
             views.setImageViewBitmap(R.id.widget_logo, logoBitmap)
-            val showCarrier = snapshot.carrier.hasCellularService && !snapshot.carrier.isAirplaneMode
+            val showCarrier = snapshot.carrier.hasCarrierName
             if (showCarrier) {
                 views.setViewVisibility(R.id.widget_carrier_name, View.VISIBLE)
                 views.setTextViewText(R.id.widget_carrier_name, snapshot.carrier.displayName)

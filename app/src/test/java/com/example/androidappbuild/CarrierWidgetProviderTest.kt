@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.net.ConnectivityManager
 import android.os.Bundle
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
@@ -51,6 +52,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executor
 
 /**
  * Verifies [CarrierWidgetProvider] RemoteViews inflation: transparent root, translucent logo,
@@ -632,6 +634,25 @@ class CarrierWidgetProviderTest {
         assertNull(jobScheduler.getPendingJob(firstJobId))
         assertNull(jobScheduler.getPendingJob(alternateJobId))
         assertNull(jobScheduler.getPendingJob(WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID))
+    }
+
+    @Test
+    fun `a queued resize for an unbound widget cannot restart monitoring`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val connectivity = Shadows.shadowOf(context.getSystemService(ConnectivityManager::class.java)!!)
+        val pendingUpdates = mutableListOf<Runnable>()
+        var completed = false
+        val engine = WidgetUpdateEngine(executor = Executor { pendingUpdates.add(it) }) { _, _ ->
+            error("A removed widget must not request artwork")
+        }
+        engine.enqueue(context, force = true, widgetIds = intArrayOf(123), onComplete = { completed = true })
+
+        CarrierWidgetProvider().onDisabled(context)
+        pendingUpdates.single().run()
+
+        assertTrue(completed)
+        assertTrue(connectivity.networkCallbacks.isEmpty())
+        assertTrue(connectivity.networkCallbackPendingIntents.isEmpty())
     }
 
     @Test

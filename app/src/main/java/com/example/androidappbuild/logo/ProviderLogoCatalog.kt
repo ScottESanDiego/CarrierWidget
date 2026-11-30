@@ -1,6 +1,7 @@
 package com.example.androidappbuild.logo
 
 import com.example.androidappbuild.network.CarrierIdentity
+import com.example.androidappbuild.network.CellularRegistration
 import java.text.Normalizer
 import kotlin.math.abs
 
@@ -42,7 +43,8 @@ object ProviderLogoCatalog {
 
     fun cacheKeyFor(carrier: CarrierIdentity): String {
         if (carrier.isAirplaneMode) return "status_airplane_mode"
-        if (!carrier.hasCellularService) return "status_no_service"
+        if (carrier.registration == CellularRegistration.NOT_REGISTERED) return "status_no_service"
+        if (!carrier.hasCarrierName) return "status_unknown_carrier"
         val brand = normalizeKey(carrier.displayName)
         val mcc = carrier.mcc?.takeIf(mobileCountryCode::matches)
         val country = carrier.countryIso?.lowercase()?.takeIf(countryCode::matches)
@@ -61,12 +63,19 @@ object ProviderLogoCatalog {
             secondaryColor = 0xFFCBD5E1.toInt(),
             style = EmblemStyle.AIRPLANE_MODE,
         )
-        !carrier.hasCellularService -> ProviderBrandSpec(
+        carrier.registration == CellularRegistration.NOT_REGISTERED -> ProviderBrandSpec(
             cacheKey = "status_no_service",
             monogram = "",
             primaryColor = 0xFF94A3B8.toInt(),
             secondaryColor = 0xFFCBD5E1.toInt(),
             style = EmblemStyle.NO_SERVICE,
+        )
+        !carrier.hasCarrierName -> ProviderBrandSpec(
+            cacheKey = "status_unknown_carrier",
+            monogram = "?",
+            primaryColor = 0xFF94A3B8.toInt(),
+            secondaryColor = 0xFFCBD5E1.toInt(),
+            style = EmblemStyle.SQUARE_MARK,
         )
         else -> resolveBrandSpec(carrier.displayName)
     }

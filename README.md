@@ -5,7 +5,7 @@ Transparent Home Screen Widget app built inside Docker containers, targeting **`
 > **Engineering & Agent Onboarding Guide:** See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the full package map, subsystem data flows, `./dev` command reference, debugging playbook, and feature recipes.
 
 - **Square `1×1 – 2×2` Transparent Widget (`CarrierWidgetProvider`)**:
-  - **Network-triggered refresh** uses Wi-Fi, cellular, and default-network callbacks alongside carrier broadcasts. The `JobScheduler` coalesces these events with a 3-second minimum delay and an 8-second requested deadline. A separate system-scheduled job watches the Airplane Mode setting and can refresh the widget while the app process is cached. Tap-to-refresh and widget resize still update immediately.
+  - **Network-triggered refresh** uses Wi-Fi, cellular, and default-network callbacks alongside carrier broadcasts. The first event sets a 3-second minimum delay and an 8-second requested deadline. Later events keep that window and can queue one follow-up while a refresh runs. A separate job watches the Airplane Mode setting. Tap-to-refresh and widget resize still update immediately.
   - **Recovery after process death** uses a one-shot maintenance job while a widget is installed, with a 60-second minimum delay and a 120-second requested deadline. Android may defer it during idle or when the app hits a job quota. It restores the listeners and reads current network state even while offline. When the network snapshot is unchanged, the job skips the redraw and still checks whether the carrier logo is due for renewal.
   - **Scalable `1×1` – `2×2` footprint (`40dp × 40dp` `minResizeWidth`/`minResizeHeight`, `110dp × 110dp` default size)**: Renders with a transparent root background (`@android:color/transparent`) and resizable `2×2` target cells (`targetCellWidth="2"`, `targetCellHeight="2"`), automatically scaling overlay text down (`13sp` / `11sp`) when resized to compact `1×1` bounds.
   - **Square carrier logos and status backdrops** render immediately from cache or use a translucent emblem generated from the carrier name. The widget and live preview share a separate, network-constrained download job. It matches complete brand words and accepts spelling variants such as T-Mobile and TMobile. Every downloaded image must pass the aspect ratio check (`<= 1.45`).
@@ -23,12 +23,12 @@ Transparent Home Screen Widget app built inside Docker containers, targeting **`
     - **Use SIM Provider for Icon**: Chooses whether the backdrop icon reflects the SIM provider (`simCarrier`) or the currently registered physical cellular network (while the carrier text overlay continues to show the physical network).
 - **Companion Preview & Setup (`MainActivity`)**:
   - Live `1×1` and `2×2` previews appear side by side when they fit. The **Preview Settings** card offers a size selector on narrower screens, a light/dark wallpaper switch, a **Simulate MLO** switch, and **Live**, **Random**, and carrier presets. The page also includes network and cache diagnostics, Wi-Fi location permissions, and one-tap **Add Widget to Home Screen**.
-- **Zero host tools needed:** JDK 21, Gradle 9.6, Android SDK, `adb`, and the KVM emulator all run inside containers with host bind mounts under `.container-data/`.
+- **Zero host tools needed:** JDK 21, the Gradle wrapper, Android SDK, `adb`, and the KVM emulator all run inside containers with host bind mounts under `container-data/`.
 
 ## Quick Start
 
 ```bash
-# 1. Build android-dev container and generate ./gradlew (one-time)
+# 1. Build the android-dev container and initialize the Gradle wrapper
 ./dev init
 
 # 2. Build debug APK (packages arm64-v8a + x86_64)
@@ -59,7 +59,7 @@ Transparent Home Screen Widget app built inside Docker containers, targeting **`
 
 ### Option A: Wireless Debugging (Recommended)
 1. On Pixel 11: **Settings → Developer options → Wireless debugging → Pair device with pairing code**.
-2. Pair once (RSA key is saved in `.container-data/android`):
+2. Pair once (RSA key is saved in `container-data/android`):
    ```bash
    ./dev adb-pair 192.168.x.x:<pair-port>
    ```
@@ -84,10 +84,14 @@ Release builds package `arm64-v8a` with 16 KB page alignment (`useLegacyPackagin
 ./dev bundle          # app/build/outputs/bundle/release/app-release.aab
 ```
 
-## Bind-Mounted Storage Layout (`.container-data/`)
+## Bind-Mounted Storage Layout (`container-data/`)
 
 | Host Directory | Container Path | Purpose |
 | :--- | :--- | :--- |
-| `.container-data/gradle` | `android-dev:/home/dev/.gradle` | Gradle wrapper & Maven dependency cache |
-| `.container-data/android` | `android-dev:/home/dev/.android` & `android-emulator:/home/emu/.android` | ADB keys & emulator authorization |
-| `.container-data/emulator-avd` | `android-emulator:/home/emu/avd` | Emulator AVD disk & snapshots |
+| `container-data/gradle` | `android-dev:/home/dev/.gradle` | Gradle wrapper & Maven dependency cache |
+| `container-data/android` | `android-dev:/home/dev/.android` & `android-emulator:/home/emu/.android` | ADB keys & emulator authorization |
+| `container-data/emulator-avd` | `android-emulator:/home/emu/avd` | Emulator AVD disk & snapshots |
+| `container-data/gradle-project-cache` | `/workspace/container-data/gradle-project-cache` | Gradle project cache |
+| `container-data/kotlin-project-cache` | `/workspace/container-data/kotlin-project-cache` | Kotlin project cache |
+
+`./dev` moves legacy Docker state to `container-data/` on first use when the new path is free. This preserves the signing key and emulator data.

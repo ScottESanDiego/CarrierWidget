@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.example.androidappbuild.network.CarrierIdentity
 import com.example.androidappbuild.widget.CarrierWidgetProvider
+import java.io.IOException
 
 /** Shares scheduled logo downloads between the widget and its preview. */
 internal object LogoUpgradeCoordinator {
@@ -30,14 +31,14 @@ internal object LogoUpgradeCoordinator {
         logo.needsRemoteRefresh && enqueue(context, carrier, logo.cacheKey)
 
     fun request(context: Context, carrier: CarrierIdentity): Boolean {
-        if (!carrier.hasCellularService || carrier.isAirplaneMode) return false
+        if (!carrier.hasCarrierName) return false
         val cache = ProviderLogoCache(context)
         val key = cache.cacheKeyFor(carrier)
         return cache.needsRemoteRefresh(key) && enqueue(context, carrier, key)
     }
 
     private fun enqueue(context: Context, carrier: CarrierIdentity, key: String): Boolean {
-        if (!carrier.hasCellularService || carrier.isAirplaneMode) return false
+        if (!carrier.hasCarrierName) return false
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
         val generation = ProviderLogoCache(context).cacheGeneration()
         return requests.enqueue(key, generation) {
@@ -100,6 +101,9 @@ internal object LogoUpgradeCoordinator {
                 }
                 is LogoFetchResult.NetworkError -> networkError = true
             }
+        } catch (e: IOException) {
+            networkError = true
+            Log.w(TAG, "Could not persist carrier artwork or lookup result", e)
         } catch (e: RuntimeException) {
             networkError = true
             Log.w(TAG, "Carrier artwork upgrade failed", e)

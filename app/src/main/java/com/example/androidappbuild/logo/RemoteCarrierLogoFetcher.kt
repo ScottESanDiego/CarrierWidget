@@ -139,11 +139,8 @@ class RemoteCarrierLogoFetcher(
     private val http: HttpFetcher,
 ) {
     fun fetchLogo(carrier: CarrierIdentity): LogoFetchResult {
-        if (carrier.isAirplaneMode || !carrier.hasCellularService) {
-            Log.d(
-                TAG,
-                "RemoteCarrierLogoFetcher: skipping fetch (hasCell=${carrier.hasCellularService}, airplane=${carrier.isAirplaneMode})",
-            )
+        if (!carrier.hasCarrierName) {
+            Log.d(TAG, "RemoteCarrierLogoFetcher: skipping lookup without a current carrier")
             return LogoFetchResult.NotFound
         }
         val rawName = carrier.displayName.trim()
@@ -362,14 +359,29 @@ class RemoteCarrierLogoFetcher(
         return decodeSquareBitmap(imageBytes)
     }
 
-    private fun decodeSquareBitmap(bytes: ByteArray): Bitmap? {
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        val aspectRatio = computeAspectRatio(bmp.width, bmp.height)
-        if (aspectRatio == null || aspectRatio > MAX_ACCEPTABLE_ASPECT_RATIO) {
-            bmp.recycle()
+    internal fun decodeSquareBitmap(bytes: ByteArray): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        val sampleSize = logoSampleSize(options.outWidth, options.outHeight) ?: return null
+        options.inJustDecodeBounds = false
+        options.inSampleSize = sampleSize
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    internal fun logoSampleSize(width: Int, height: Int): Int? {
+        val aspectRatio = computeAspectRatio(width, height) ?: return null
+        if (aspectRatio > MAX_ACCEPTABLE_ASPECT_RATIO || width.toLong() * height > MAX_SOURCE_LOGO_PIXELS) {
             return null
         }
-        return bmp
+
+        val shortest = min(width, height)
+        var sampleSize = 1
+        // BitmapFactory prefers powers of two. Keep enough pixels on both axes for the renderer.
+        while (shortest / (sampleSize * 2) >= TARGET_LOGO_WIDTH_PX) {
+            sampleSize *= 2
+        }
+        return sampleSize
     }
 
     private fun searchCandidates(
@@ -815,6 +827,7 @@ class RemoteCarrierLogoFetcher(
         private const val ITUNES_SEARCH_LIMIT = 8
         private const val MAX_CANDIDATE_ATTEMPTS = 3
         private const val TARGET_LOGO_WIDTH_PX = 360
+        private const val MAX_SOURCE_LOGO_PIXELS = 4096L * 4096
         private const val MAX_IMAGEINFO_TITLES = 50
         private const val COMMONS_SEARCH_LIMIT = 5
         private const val COMMONS_SEARCH_BASE_SCORE = 95

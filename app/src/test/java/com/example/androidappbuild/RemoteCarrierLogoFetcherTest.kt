@@ -10,6 +10,7 @@ import com.example.androidappbuild.logo.UrlConnectionHttpFetcher
 import com.example.androidappbuild.network.CarrierIdentity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,6 +32,26 @@ import java.net.SocketTimeoutException
 @Config(sdk = [37])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RemoteCarrierLogoFetcherTest {
+    @Test
+    fun `validates source dimensions before decoding and samples large accepted artwork`() {
+        val fetcher = RemoteCarrierLogoFetcher(HttpFetcher { null })
+        assertNull(fetcher.logoSampleSize(5_000, 5_000))
+        assertNull(fetcher.logoSampleSize(1_200, 200))
+        assertNull(fetcher.logoSampleSize(-1, -1))
+        assertEquals(4, fetcher.logoSampleSize(1_440, 1_440))
+
+        val bitmap = requireNotNull(
+            fetcher.decodeSquareBitmap(encodeTestPng(1_440, 1_440, Color.RED)),
+        )
+        try {
+            assertEquals(360, bitmap.width)
+            assertEquals(360, bitmap.height)
+            assertEquals(Color.RED, bitmap.getPixel(100, 100))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     @Test
     fun `transport rejects a response that finishes reading after the shared request deadline`() {
         var elapsed = 0L

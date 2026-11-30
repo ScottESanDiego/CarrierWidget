@@ -13,9 +13,11 @@ import com.example.androidappbuild.logo.ProviderLogoCache
 import com.example.androidappbuild.logo.ProviderLogoCatalog
 import com.example.androidappbuild.logo.ProviderLogoRenderer
 import com.example.androidappbuild.network.CarrierIdentity
+import com.example.androidappbuild.network.CellularRegistration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -23,6 +25,9 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 import java.util.Properties
 import kotlin.math.abs
 
@@ -58,6 +63,24 @@ class ProviderLogoCacheTest {
         assertEquals(custom1, custom2)
         assertEquals("AW", custom1.monogram)
         assertNotEquals(custom1.cacheKey, other.cacheKey)
+    }
+
+    @Test
+    fun `uses neutral artwork for unknown registration and keeps a reported carrier logo`() {
+        val noService = cache.getImmediate(CarrierIdentity.noService())
+        val unknown = cache.getImmediate(CarrierIdentity.unknownService())
+        val reported = cache.getImmediate(
+            CarrierIdentity(
+                displayName = "Reported Carrier",
+                hasCellularService = false,
+                registration = CellularRegistration.UNKNOWN,
+            ),
+        )
+
+        assertNotEquals(noService.cacheKey, unknown.cacheKey)
+        assertFalse(unknown.needsRemoteRefresh)
+        assertNotEquals(unknown.cacheKey, reported.cacheKey)
+        assertTrue(reported.needsRemoteRefresh)
     }
 
     @Test
@@ -194,6 +217,120 @@ class ProviderLogoCacheTest {
         assertEquals(LogoSource.REMOTE, at31Days.source)
         assertTrue(at31Days.needsRemoteRefresh)
         assertEquals(remoteUrl, at31Days.sourceUrl)
+    }
+
+    @Test
+    fun `failed first artwork write does not record success or a negative entry`() {
+        val carrier = CarrierIdentity("First Write Carrier")
+        val cacheKey = cache.cacheKeyFor(carrier)
+        val diskFile = File(context.filesDir, "provider_logos/$cacheKey.png")
+        assertTrue(diskFile.mkdirs())
+        val source = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        try {
+            assertThrows(IOException::class.java) {
+                cache.storeRemoteLogo(carrier, source, "https://example.test/first.png")
+            }
+            assertThrows(IOException::class.java) { cache.markRemoteNotFound(carrier) }
+            assertFalse(metaFileFor(diskFile).exists())
+            assertTrue(cache.needsRemoteRefresh(cacheKey))
+        } finally {
+            source.recycle()
+            diskFile.delete()
+        }
+    }
+
+    @Test
+    fun `failed image replacement preserves the previous pixels and original expiry`() {
+        var nowMs = 1_700_000_000_000L
+        val timedCache = ProviderLogoCache(context, clock = { nowMs })
+        val carrier = CarrierIdentity("Replacement Carrier")
+        val oldUrl = "https://example.test/old.png"
+        val old = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val replacement = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        try {
+            val original = timedCache.storeRemoteLogo(carrier, old, oldUrl)
+            val originalPixels = original.diskFile.readBytes()
+            val sidecar = metaFileFor(original.diskFile)
+            val originalMetadata = sidecar.readBytes()
+            val temporaryPath = File(original.diskFile.parentFile, "${original.diskFile.name}.tmp")
+            assertTrue(temporaryPath.mkdir())
+            nowMs = original.expiresAtMs
+
+            assertThrows(IOException::class.java) {
+                timedCache.storeRemoteLogo(carrier, replacement, "https://example.test/replacement.png")
+            }
+
+            assertTrue(originalPixels.contentEquals(original.diskFile.readBytes()))
+            assertTrue(originalMetadata.contentEquals(sidecar.readBytes()))
+            assertTrue(timedCache.needsRemoteRefresh(original.cacheKey))
+            val retained = timedCache.getImmediate(carrier)
+            assertEquals(oldUrl, retained.sourceUrl)
+            assertEquals(original.expiresAtMs, retained.expiresAtMs)
+            assertTrue(retained.needsRemoteRefresh)
+        } finally {
+            old.recycle()
+            replacement.recycle()
+        }
+    }
+
+    @Test
+    fun `a failure staging metadata does not replace the committed artwork pair`() {
+        var nowMs = 1_700_000_000_000L
+        val timedCache = ProviderLogoCache(context, clock = { nowMs })
+        val carrier = CarrierIdentity("Metadata Write Carrier")
+        val source = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val replacement = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        try {
+            val oldUrl = "https://example.test/old.png"
+            val original = timedCache.storeRemoteLogo(carrier, source, oldUrl)
+            val originalPixels = original.diskFile.readBytes()
+            val sidecar = metaFileFor(original.diskFile)
+            val originalMetadata = sidecar.readBytes()
+            assertTrue(File(sidecar.parentFile, "${sidecar.name}.tmp").mkdir())
+            nowMs = original.expiresAtMs
+
+            assertThrows(IOException::class.java) {
+                timedCache.storeRemoteLogo(carrier, replacement, "https://example.test/replacement.png")
+            }
+
+            assertTrue(originalPixels.contentEquals(original.diskFile.readBytes()))
+            assertTrue(originalMetadata.contentEquals(sidecar.readBytes()))
+            assertEquals(original.artworkRevision, timedCache.artworkRevision(original.cacheKey))
+            assertTrue(timedCache.needsRemoteRefresh(original.cacheKey))
+        } finally {
+            source.recycle()
+            replacement.recycle()
+        }
+    }
+
+    @Test
+    fun `legacy metadata is accepted until a PNG replacement is newer than its sidecar`() {
+        val carrier = CarrierIdentity("Legacy Sidecar Carrier")
+        val source = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val replacement = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        try {
+            val original = cache.storeRemoteLogo(carrier, source, "https://example.test/old.png")
+            val sidecar = metaFileFor(original.diskFile)
+            val legacy = Properties().apply { sidecar.inputStream().use { load(it) } }
+            legacy.remove("pngStamp")
+            sidecar.outputStream().use { legacy.store(it, null) }
+            Files.setLastModifiedTime(original.diskFile.toPath(), FileTime.fromMillis(10_000))
+            Files.setLastModifiedTime(sidecar.toPath(), FileTime.fromMillis(20_000))
+
+            assertFalse(cache.needsRemoteRefresh(original.cacheKey))
+
+            original.diskFile.outputStream().use { assertTrue(replacement.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            Files.setLastModifiedTime(original.diskFile.toPath(), FileTime.fromMillis(30_000))
+
+            assertTrue(cache.needsRemoteRefresh(original.cacheKey))
+            val recovered = cache.getImmediate(carrier)
+            assertEquals(Color.BLUE, recovered.bitmap.getPixel(32, 32))
+            assertEquals(null, recovered.sourceUrl)
+            assertTrue(recovered.needsRemoteRefresh)
+        } finally {
+            source.recycle()
+            replacement.recycle()
+        }
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.example.androidappbuild
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -25,6 +26,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowConnectivityManager
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowSubscriptionManager
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(AndroidJUnit4::class)
@@ -87,6 +89,60 @@ class WidgetNetworkMonitorTest {
         val intents = shadow.networkCallbackPendingIntents.map { shadowOf(it).savedIntent }
         assertEquals(2, intents.size)
         assertFalse(intents[0].filterEquals(intents[1]))
+    }
+
+    @Test
+    @Suppress("DEPRECATION") // The shadow supplies a Wi-Fi and cellular network by default.
+    fun `preview shares default-route events and survives widget monitor shutdown`() {
+        shadow.setActiveNetworkInfo(checkNotNull(manager.getNetworkInfo(ConnectivityManager.TYPE_WIFI)))
+        val wifi = checkNotNull(manager.activeNetwork)
+        val cell = manager.allNetworks.single { it != wifi }
+        val cellCapabilities = internetCapabilities(NetworkCapabilities.TRANSPORT_CELLULAR)
+        shadow.setNetworkCapabilities(wifi, internetCapabilities(NetworkCapabilities.TRANSPORT_WIFI))
+        shadow.setNetworkCapabilities(cell, cellCapabilities)
+
+        var notifications = 0
+        val listener: () -> Unit = { notifications++ }
+        WidgetNetworkMonitor.addPreviewListener(context, listener)
+        try {
+            val callback = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(
+                WidgetNetworkMonitor, "defaultNetworkCallback",
+            )
+            WidgetNetworkMonitor.register(context)
+            WidgetNetworkMonitor.unregister(context)
+            assertTrue(shadow.networkCallbackPendingIntents.isEmpty())
+
+            // Both transports are already up. Only the system default changes.
+            callback.onCapabilitiesChanged(cell, cellCapabilities)
+            assertEquals(1, notifications)
+            callback.onLost(wifi)
+            callback.onCapabilitiesChanged(cell, cellCapabilities)
+            assertEquals(1, notifications)
+        } finally {
+            WidgetNetworkMonitor.removePreviewListener(context, listener)
+        }
+    }
+
+    @Test
+    fun `visible preview rechecks active SIM and handles system telephony events without widgets`() {
+        ShadowSubscriptionManager.setDefaultDataSubscriptionId(11)
+        ShadowSubscriptionManager.setActiveDataSubscriptionId(11)
+        var notifications = 0
+        val listener: () -> Unit = { notifications++ }
+        WidgetNetworkMonitor.addPreviewListener(context, listener)
+        try {
+            ShadowSubscriptionManager.setActiveDataSubscriptionId(12)
+            WidgetNetworkMonitor.checkPreviewSubscription(context)
+            WidgetNetworkMonitor.checkPreviewSubscription(context)
+            assertEquals(1, notifications)
+
+            val systemIntent = Intent("android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED")
+            WidgetTelephonyReceiver().onReceive(context, systemIntent)
+            assertEquals(2, notifications)
+            assertTrue(shadow.networkCallbackPendingIntents.isEmpty())
+        } finally {
+            WidgetNetworkMonitor.removePreviewListener(context, listener)
+        }
     }
 
     @Test

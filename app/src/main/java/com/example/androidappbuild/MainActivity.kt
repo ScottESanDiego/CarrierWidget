@@ -8,11 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.net.wifi.WifiInfo
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,11 +21,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.example.androidappbuild.logo.LogoCacheStats
+import com.example.androidappbuild.logo.LogoSource
 import com.example.androidappbuild.logo.LogoUpgradeCoordinator
 import com.example.androidappbuild.logo.ProviderLogoCache
 import com.example.androidappbuild.network.CarrierDirectory
 import com.example.androidappbuild.network.CarrierIdentity
-import com.example.androidappbuild.network.MobileNetworkTypeObserver
 import com.example.androidappbuild.network.NetworkInfoRepository
 import com.example.androidappbuild.network.NetworkSnapshot
 import com.example.androidappbuild.network.WifiChannelInfo
@@ -55,13 +52,17 @@ class MainActivity : ComponentActivity() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val previewHandler = Handler(Looper.getMainLooper())
     private val refreshAfterNetworkChange = Runnable { refreshState(statusNote = null) }
+    private val checkPreviewDataSubscription = object : Runnable {
+        override fun run() {
+            if (!previewStarted) return
+            WidgetNetworkMonitor.checkPreviewSubscription(this@MainActivity)
+            previewHandler.postDelayed(this, PREVIEW_SUBSCRIPTION_CHECK_MS)
+        }
+    }
     private lateinit var repository: NetworkInfoRepository
     private lateinit var logoCache: ProviderLogoCache
     private lateinit var widgetPreferences: WidgetPreferences
-    private var connectivityManager: ConnectivityManager? = null
-    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
-    private var cellularNetworkCallback: ConnectivityManager.NetworkCallback? = null
-    private val mobileNetworkTypeObserver = MobileNetworkTypeObserver()
+    private val liveNetworkListener = ::requestLiveRefresh
     private var statusReceiver: BroadcastReceiver? = null
     private var previewStarted = false
     private var snapshotPending = false
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
     private val fineLocationLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        WidgetNetworkMonitor.invalidateWifiObservation()
         refreshState(statusNote = null)
         CarrierWidgetProvider.refreshAllWidgets(this)
     }
@@ -84,6 +86,7 @@ class MainActivity : ComponentActivity() {
     private val backgroundLocationLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
+        WidgetNetworkMonitor.invalidateWifiObservation()
         refreshState(statusNote = null)
         CarrierWidgetProvider.refreshAllWidgets(this)
     }
@@ -102,13 +105,12 @@ class MainActivity : ComponentActivity() {
         }
 
         enableEdgeToEdge()
-        repository = NetworkInfoRepository(this)
+        repository = NetworkInfoRepository(this, foregroundWifiLocation = true)
         logoCache = ProviderLogoCache(this)
         widgetPreferences = WidgetPreferences(this)
         val initialSettings = widgetPreferences.getSettings()
         isGrayscaleIcon = initialSettings.isGrayscaleIcon
         useSimProviderForIcon = initialSettings.useSimProviderForIcon
-        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val isSavedRandom = savedInstanceState?.getBoolean(STATE_RANDOM_SELECTION) == true
         val savedPresetKey = savedInstanceState?.getString(STATE_PRESET_KEY)
         val savedPresetPool = if (isSavedRandom) RANDOM_CARRIER_POOL else PRESETS.filterNotNull()
@@ -116,18 +118,21 @@ class MainActivity : ComponentActivity() {
         isRandomSelection = isSavedRandom && selectedPreset != null
         simulateMlo = savedInstanceState?.getBoolean(STATE_SIMULATE_MLO) == true
 
-        // Seed immediate synchronous state so first Compose frame renders without flicker.
-        val initialSnapshot = NetworkSnapshot(CarrierIdentity.noService(), WifiStatus(connected = false))
+        val initialSnapshot = NetworkSnapshot(CarrierIdentity.unknownService(), WifiStatus(connected = false))
             .forCarrierPreview(selectedPreset)
-        val initialLogo = logoCache.getImmediate(initialSnapshot.carrier, grayscale = isGrayscaleIcon)
         uiState = WidgetPreviewUiState(
             snapshot = initialSnapshot,
-            logoBitmap = initialLogo.bitmap,
-            logoCacheKey = initialLogo.cacheKey,
-            logoFromCache = initialLogo.fromCache,
-            logoSource = initialLogo.source,
-            cacheExpiresAtMs = initialLogo.expiresAtMs,
-            cacheStats = logoCache.getStats(),
+            logoBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888),
+            logoCacheKey = "",
+            logoFromCache = false,
+            logoSource = LogoSource.PROCEDURAL,
+            cacheExpiresAtMs = 0,
+            cacheStats = LogoCacheStats(
+                entryCount = 0,
+                totalBytes = 0,
+                maxEntries = ProviderLogoCache.DEFAULT_MAX_DISK_ENTRIES,
+                maxBytes = ProviderLogoCache.DEFAULT_MAX_DISK_BYTES,
+            ),
             selectedPreset = selectedPreset,
             isRandomSelection = isRandomSelection,
             simulateMlo = simulateMlo,
@@ -177,11 +182,7 @@ class MainActivity : ComponentActivity() {
                         refreshState(statusNote = getString(R.string.widget_refreshed))
                         CarrierWidgetProvider.refreshAllWidgets(this)
                     },
-                    onClearCache = {
-                        logoCache.clearCache()
-                        refreshState(statusNote = getString(R.string.widget_cache_cleared))
-                        CarrierWidgetProvider.refreshAllWidgets(this)
-                    },
+                    onClearCache = ::clearLogoCache,
                     onPinWidget = ::requestPinWidget,
                     onRequestFineLocation = {
                         fineLocationLauncher.launch(
@@ -203,8 +204,8 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         previewStarted = true
         registerStatusReceiver()
-        registerLiveNetworkListener()
-        mobileNetworkTypeObserver.register(this) { requestLiveRefresh() }
+        WidgetNetworkMonitor.addPreviewListener(this, liveNetworkListener)
+        previewHandler.postDelayed(checkPreviewDataSubscription, PREVIEW_SUBSCRIPTION_CHECK_MS)
         refreshState(statusNote = null)
     }
 
@@ -214,13 +215,14 @@ class MainActivity : ComponentActivity() {
         refreshGeneration++
         previewHandler.removeCallbacksAndMessages(null)
         unregisterStatusReceiver()
-        unregisterLiveNetworkListener()
-        mobileNetworkTypeObserver.unregister()
+        WidgetNetworkMonitor.removePreviewListener(this, liveNetworkListener)
         super.onStop()
     }
 
     override fun onDestroy() {
-        ioExecutor.shutdownNow()
+        // Let explicit Clear Cache actions finish across activity recreation. Snapshot results
+        // already have a generation guard and are discarded after onStop.
+        ioExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -339,67 +341,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun registerLiveNetworkListener() {
-        val cm = connectivityManager ?: return
-        if (wifiNetworkCallback == null) {
-            val wifiRequest = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            val wifiCb = object : ConnectivityManager.NetworkCallback(
-                ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO,
-            ) {
-                private val signatures = mutableMapOf<Network, String?>()
-
-                override fun onAvailable(network: Network) = requestLiveRefresh()
-
-                override fun onLost(network: Network) {
-                    signatures.remove(network)
-                    requestLiveRefresh()
-                }
-
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                    val signature = WidgetNetworkMonitor.wifiCapabilitiesSignature(capabilities.transportInfo as? WifiInfo)
-                    if (signatures.containsKey(network) && signatures[network] == signature) return
-                    signatures[network] = signature
-                    requestLiveRefresh()
-                }
-            }
-            try {
-                cm.registerNetworkCallback(wifiRequest, wifiCb)
-                wifiNetworkCallback = wifiCb
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "MainActivity: failed to register Wi-Fi callback", e)
-                wifiNetworkCallback = null
-            }
-        }
-
-        if (cellularNetworkCallback == null) {
-            val cellRequest = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            val cellCb = object : ConnectivityManager.NetworkCallback() {
-                private val validation = mutableMapOf<Network, Boolean>()
-
-                override fun onAvailable(network: Network) = requestLiveRefresh()
-
-                override fun onLost(network: Network) {
-                    validation.remove(network)
-                    requestLiveRefresh()
-                }
-
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                    val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    if (validation.put(network, validated) != validated) requestLiveRefresh()
-                }
-            }
-            try {
-                cm.registerNetworkCallback(cellRequest, cellCb)
-                cellularNetworkCallback = cellCb
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "MainActivity: failed to register Cellular callback", e)
-                cellularNetworkCallback = null
+    private fun clearLogoCache() {
+        val appContext = applicationContext
+        ioExecutor.execute {
+            logoCache.clearCache()
+            CarrierWidgetProvider.refreshAllWidgets(appContext)
+            runOnUiThread {
+                refreshState(statusNote = getString(R.string.widget_cache_cleared))
             }
         }
     }
@@ -409,28 +357,6 @@ class MainActivity : ComponentActivity() {
             if (!previewStarted) return@post
             previewHandler.removeCallbacks(refreshAfterNetworkChange)
             previewHandler.postDelayed(refreshAfterNetworkChange, PREVIEW_REFRESH_DEBOUNCE_MS)
-        }
-    }
-
-    private fun unregisterLiveNetworkListener() {
-        val cm = connectivityManager ?: return
-        wifiNetworkCallback?.let { cb ->
-            try {
-                cm.unregisterNetworkCallback(cb)
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "MainActivity: failed to unregister Wi-Fi callback", e)
-            } finally {
-                wifiNetworkCallback = null
-            }
-        }
-        cellularNetworkCallback?.let { cb ->
-            try {
-                cm.unregisterNetworkCallback(cb)
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "MainActivity: failed to unregister Cellular callback", e)
-            } finally {
-                cellularNetworkCallback = null
-            }
         }
     }
 
@@ -496,6 +422,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "AndroidAppbuild"
         private const val PREVIEW_REFRESH_DEBOUNCE_MS = 200L
+        private const val PREVIEW_SUBSCRIPTION_CHECK_MS = 15_000L
         private const val STATE_PRESET_KEY = "preview_preset_key"
         private const val STATE_RANDOM_SELECTION = "preview_random_selection"
         private const val STATE_SIMULATE_MLO = "preview_simulate_mlo"

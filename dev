@@ -21,10 +21,13 @@ export USER_GID
 USER_GID="$(id -g)"
 
 prepare_dirs() {
+    if [ -d "${PROJECT_DIR}/.container-data" ] && [ ! -e "${PROJECT_DIR}/container-data" ]; then
+        mv -- "${PROJECT_DIR}/.container-data" "${PROJECT_DIR}/container-data"
+    fi
     mkdir -p \
-        "${PROJECT_DIR}/.container-data/gradle" \
-        "${PROJECT_DIR}/.container-data/android" \
-        "${PROJECT_DIR}/.container-data/emulator-avd"
+        "${PROJECT_DIR}/container-data/gradle" \
+        "${PROJECT_DIR}/container-data/android" \
+        "${PROJECT_DIR}/container-data/emulator-avd"
 }
 
 compose() {
@@ -60,9 +63,9 @@ usage() {
 Usage: ./dev [--usb] <command> [args...]
 
 Setup & Lifecycle:
-  init              Build android-dev image and generate ./gradlew if missing
+  init              Build android-dev image and initialize the checked-in Gradle wrapper
   shell             Open an interactive bash shell inside android-dev
-  down              Stop all containers (preserves .container-data/)
+  down              Stop all containers (preserves container-data/)
 
 Build, Test & Lint (runs inside android-dev):
   build             Build debug APK (arm64-v8a + x86_64)
@@ -90,9 +93,7 @@ case "${CMD}" in
         prepare_dirs
         compose build android-dev
         ensure_dev_running
-        if [ ! -f "${PROJECT_DIR}/gradlew" ]; then
-            exec_dev gradle wrapper --gradle-version 9.6.0
-        fi
+        exec_dev ./gradlew --version
         echo "Initialized android-dev container and Gradle wrapper."
         ;;
     shell)

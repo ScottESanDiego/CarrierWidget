@@ -41,7 +41,7 @@ class WidgetStateStore(context: Context) {
         const val PREFS_NAME = "carrier_widget_state"
         const val KEY_LAST_FINGERPRINT = "last_fingerprint"
         private const val KEY_DISPLAYED_ARTWORK = "displayed_artwork"
-        private const val RENDERING_VERSION = 6
+        private const val RENDERING_VERSION = 7
 
         fun fingerprint(
             snapshot: NetworkSnapshot,
@@ -59,9 +59,11 @@ class WidgetStateStore(context: Context) {
                 carrier.isRoaming.toString(),
                 carrier.hasCellularService.toString(),
                 carrier.isAirplaneMode.toString(),
+                carrier.registration.name,
                 carrier.mobileNetworkType.orEmpty(),
                 snapshot.simCarrier?.displayName.orEmpty(),
                 snapshot.simCarrier?.mccMnc.orEmpty(),
+                snapshot.simCarrier?.registration?.name.orEmpty(),
                 settings.isGrayscaleIcon.toString(),
                 settings.useSimProviderForIcon.toString(),
                 wifi.connected.toString(),

@@ -54,6 +54,7 @@ import com.example.androidappbuild.R
 import com.example.androidappbuild.logo.LogoCacheStats
 import com.example.androidappbuild.logo.LogoSource
 import com.example.androidappbuild.network.CarrierIdentity
+import com.example.androidappbuild.network.CellularRegistration
 import com.example.androidappbuild.network.NetworkSnapshot
 import com.example.androidappbuild.network.WifiLinkState
 import com.example.androidappbuild.network.displayLabel
@@ -83,7 +84,7 @@ data class WidgetPreviewUiState(
 
 internal fun NetworkSnapshot.forCarrierPreview(preset: CarrierIdentity?): NetworkSnapshot {
     if (preset == null) return this
-    val networkType = if (preset.hasCellularService && !preset.isAirplaneMode) "5G" else null
+    val networkType = if (preset.hasCarrierName) "5G" else null
     return copy(carrier = preset.copy(mobileNetworkType = networkType))
 }
 
@@ -563,8 +564,7 @@ private fun WidgetPreviewTile(
                 val wifi = snapshot.wifi
                 val (nameSizeSp, detailSizeSp) = widgetOverlayTextSizes(compact, wifi.displayMloLinks.size)
                 val nameTextSize = nameSizeSp.sp
-                val showCarrierName = snapshot.carrier.hasCellularService &&
-                    !snapshot.carrier.isAirplaneMode
+                val showCarrierName = snapshot.carrier.hasCarrierName
                 val networkDetailStyle = MaterialTheme.typography.bodySmall.copy(
                     fontSize = detailSizeSp.sp,
                     fontWeight = FontWeight.Normal,
@@ -645,12 +645,14 @@ private fun WidgetPreviewTile(
 @Composable
 private fun formatCarrierStatus(carrier: CarrierIdentity): String {
     val displayLabel = carrier.displayLabel(LocalContext.current)
-    if (carrier.isAirplaneMode || !carrier.hasCellularService) return displayLabel
+    if (!carrier.hasCarrierName) return displayLabel
     val roaming = stringResource(R.string.carrier_roaming)
+    val registrationUnknown = stringResource(R.string.carrier_registration_unknown)
     val tags = buildList {
         carrier.formattedMccMnc?.let { add(it) }
         carrier.countryIso?.takeIf { it.isNotBlank() }?.let { add(it) }
         if (carrier.isRoaming) add(roaming)
+        if (carrier.registration == CellularRegistration.UNKNOWN) add(registrationUnknown)
     }
     return if (tags.isEmpty()) {
         displayLabel

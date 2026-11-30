@@ -2,6 +2,7 @@ package com.example.androidappbuild.logo
 
 import android.app.job.JobParameters
 import android.app.job.JobService
+import android.net.Network
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -12,17 +13,16 @@ class LogoUpgradeJobService : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         if (params.jobId != LogoUpgradeCoordinator.JOB_ID) return false
-        val run = UpgradeRun()
+        val run = UpgradeRun(params.network)
         running?.stop()
         running = run
         run.future = executor.submit {
             try {
-                val network = params.network
                 while (!run.stopped) {
                     // The scheduler handles an empty queue. It can also return null while stopping.
                     val work = params.dequeueWork() ?: break
                     if (run.stopped) break
-                    LogoUpgradeCoordinator.process(applicationContext, work, network) { run.stopped }
+                    LogoUpgradeCoordinator.process(applicationContext, work, run.network) { run.stopped }
                     if (!run.stopped) params.completeWork(work)
                 }
             } catch (e: IllegalArgumentException) {
@@ -31,6 +31,12 @@ class LogoUpgradeJobService : JobService() {
             }
         }
         return true
+    }
+
+    override fun onNetworkChanged(params: JobParameters) {
+        if (params.jobId == LogoUpgradeCoordinator.JOB_ID) {
+            running?.network = params.network
+        }
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
@@ -46,7 +52,7 @@ class LogoUpgradeJobService : JobService() {
         super.onDestroy()
     }
 
-    private class UpgradeRun {
+    private class UpgradeRun(@Volatile var network: Network?) {
         @Volatile var stopped: Boolean = false
         var future: Future<*>? = null
 

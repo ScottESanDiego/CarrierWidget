@@ -10,13 +10,14 @@ android {
             minorApiLevel = 2
         }
     }
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.example.androidappbuild"
         minSdk = 37
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
     }
 
     buildTypes {
@@ -70,6 +71,11 @@ dependencies {
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
     testImplementation(composeBom)
+    implementation(platform(libs.kotlinx.coroutines.bom))
+    implementation(platform(libs.kotlinx.serialization.bom))
+    constraints {
+        implementation(libs.androidx.lifecycle.runtime)
+    }
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

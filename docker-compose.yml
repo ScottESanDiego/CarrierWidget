@@ -10,8 +10,8 @@ services:
     command: ["sleep", "infinity"]
     volumes:
       - .:/workspace
-      - ./.container-data/gradle:/home/dev/.gradle
-      - ./.container-data/android:/home/dev/.android
+      - ./container-data/gradle:/home/dev/.gradle
+      - ./container-data/android:/home/dev/.android
     environment:
       - GRADLE_OPTS=-Xmx4g
     stdin_open: true
@@ -32,8 +32,8 @@ services:
       - "127.0.0.1:6080:6080"
       - "127.0.0.1:5555:5557"
     volumes:
-      - ./.container-data/android:/home/emu/.android
-      - ./.container-data/emulator-avd:/home/emu/avd
+      - ./container-data/android:/home/emu/.android
+      - ./container-data/emulator-avd:/home/emu/avd
     environment:
       - ANDROID_AVD_HOME=/home/emu/avd
       - EMU_GPU=${EMU_GPU:-swiftshader_indirect}

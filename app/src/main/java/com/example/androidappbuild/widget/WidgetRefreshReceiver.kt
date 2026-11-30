@@ -25,7 +25,10 @@ internal class WidgetTelephonyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             CarrierConfigManager.ACTION_CARRIER_CONFIG_CHANGED,
-            ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED -> scheduleIfWidgetsBound(context)
+            ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED -> {
+                WidgetNetworkMonitor.onTelephonyChanged(context)
+                scheduleIfWidgetsBound(context)
+            }
         }
     }
 

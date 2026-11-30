@@ -16,26 +16,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 ENV ANDROID_HOME=/opt/android-sdk
 ENV ANDROID_SDK_ROOT=/opt/android-sdk
-ENV GRADLE_HOME=/opt/gradle/gradle-9.6.0
-ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${GRADLE_HOME}/bin:${PATH}"
+ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}"
 
-ARG CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
-ARG GRADLE_VERSION=9.6.0
+ARG CMDLINE_TOOLS_URL
+ARG CMDLINE_TOOLS_SHA256
+COPY install-sdk-command-line-tools.sh /tmp/install-sdk-command-line-tools.sh
+RUN sh /tmp/install-sdk-command-line-tools.sh && rm /tmp/install-sdk-command-line-tools.sh
 
-RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" /opt/gradle && \
-    curl -fsSL "${CMDLINE_TOOLS_URL}" -o /tmp/cmdline-tools.zip && \
-    unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools" && \
-    mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" && \
-    rm -f /tmp/cmdline-tools.zip && \
-    curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip && \
-    unzip -q /tmp/gradle.zip -d /opt/gradle && \
-    rm -f /tmp/gradle.zip
-
-RUN bash -lc 'set -euo pipefail; \
-    yes | sdkmanager --licenses >/dev/null || true; \
-    echo "Installing platform-tools, platforms;android-37.2, build-tools;36.0.0, and build-tools;37.0.0"; \
-    sdkmanager "platform-tools" "platforms;android-37.2" "build-tools;36.0.0" "build-tools;37.0.0"; \
-    echo "37.2" > "${ANDROID_HOME}/installed-api.txt"'
+RUN android sdk install platform-tools platforms/android-37.2 build-tools/37.0.0
 
 ARG USER_UID=1000
 ARG USER_GID=1000

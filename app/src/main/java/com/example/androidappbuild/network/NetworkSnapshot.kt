@@ -82,6 +82,13 @@ data class WifiStatus(
     }
 }
 
+/** Packet registration as reported by Android for the selected subscription. */
+enum class CellularRegistration {
+    UNKNOWN,
+    REGISTERED,
+    NOT_REGISTERED,
+}
+
 /**
  * Mobile carrier identity including operator MCC/MNC, roaming state, and ISO country code.
  */
@@ -94,7 +101,15 @@ data class CarrierIdentity(
     val isAirplaneMode: Boolean = false,
     val hasCellularService: Boolean = !isAirplaneMode && displayName.isNotBlank(),
     val mobileNetworkType: String? = null,
+    val registration: CellularRegistration = if (hasCellularService) {
+        CellularRegistration.REGISTERED
+    } else {
+        CellularRegistration.NOT_REGISTERED
+    },
 ) {
+    val hasCarrierName: Boolean
+        get() = !isAirplaneMode && registration != CellularRegistration.NOT_REGISTERED && displayName.isNotBlank()
+
     val mccMnc: String?
         get() = if (!mcc.isNullOrBlank() && !mnc.isNullOrBlank()) "$mcc$mnc" else null
 
@@ -103,6 +118,11 @@ data class CarrierIdentity(
 
     companion object {
         fun noService() = CarrierIdentity(displayName = "", hasCellularService = false)
+
+        fun unknownService() = CarrierIdentity(
+            displayName = "",
+            registration = CellularRegistration.UNKNOWN,
+        )
 
         fun airplaneMode() = CarrierIdentity(
             displayName = "",
@@ -121,8 +141,10 @@ data class CarrierIdentity(
 
 fun CarrierIdentity.displayLabel(context: Context): String = when {
     isAirplaneMode -> context.getString(R.string.carrier_airplane_mode)
-    !hasCellularService -> context.getString(R.string.carrier_no_service)
-    else -> displayName
+    hasCarrierName -> displayName
+    registration == CellularRegistration.NOT_REGISTERED -> context.getString(R.string.carrier_no_service)
+    registration == CellularRegistration.REGISTERED -> context.getString(R.string.carrier_name_unavailable)
+    else -> context.getString(R.string.carrier_registration_unknown)
 }
 
 /**
@@ -141,8 +163,8 @@ data class NetworkSnapshot(
     val carrierName: String get() = carrier.displayName
 
     fun iconCarrier(useSimProvider: Boolean): CarrierIdentity = when {
-        carrier.isAirplaneMode || !carrier.hasCellularService -> carrier
-        useSimProvider && simCarrier != null && simCarrier.hasCellularService -> simCarrier
+        carrier.isAirplaneMode || carrier.registration == CellularRegistration.NOT_REGISTERED -> carrier
+        useSimProvider && simCarrier != null && simCarrier.hasCarrierName -> simCarrier
         else -> carrier
     }
 }

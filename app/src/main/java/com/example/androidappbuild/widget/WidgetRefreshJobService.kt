@@ -21,6 +21,7 @@ class WidgetRefreshJobService : JobService() {
         val widgetCount = widgetCount()
         Log.d(TAG, "WidgetRefreshJobService: onStartJob job=$jobId widgetCount=$widgetCount")
         if (widgetCount == 0) {
+            WidgetRefreshScheduler.cancelPendingRefresh(this)
             WidgetRefreshScheduler.cancelMaintenance(this)
             WidgetRefreshScheduler.cancelAirplaneModeWatch(this)
             WidgetNetworkMonitor.unregister(this)
@@ -36,6 +37,9 @@ class WidgetRefreshJobService : JobService() {
         }
 
         runningJobs[jobId] = params
+        if (WidgetRefreshScheduler.isDebouncedRefresh(jobId)) {
+            WidgetRefreshScheduler.onDebouncedRefreshStarted(jobId)
+        }
         if (jobId != WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID) {
             WidgetRefreshScheduler.ensureAirplaneModeWatch(this)
         }
@@ -56,10 +60,20 @@ class WidgetRefreshJobService : JobService() {
         params ?: return false
         val jobId = params.jobId
         if (runningJobs.remove(jobId) == null) return false
+        if (WidgetRefreshScheduler.isDebouncedRefresh(jobId)) {
+            return WidgetRefreshScheduler.onDebouncedRefreshStopped(this, jobId, widgetCount() > 0)
+        }
         if (jobId == WidgetRefreshScheduler.AIRPLANE_MODE_JOB_ID) return widgetCount() > 0
         if (!WidgetRefreshScheduler.isMaintenanceJob(jobId)) return true
         return widgetCount() > 0 &&
             !WidgetRefreshScheduler.hasScheduledMaintenanceSuccessor(this, jobId)
+    }
+
+    override fun onDestroy() {
+        runningJobs.keys.filter(WidgetRefreshScheduler::isDebouncedRefresh)
+            .forEach(WidgetRefreshScheduler::forgetDebouncedRefresh)
+        runningJobs.clear()
+        super.onDestroy()
     }
 
     private fun finishJob(params: JobParameters, retry: Boolean) {
@@ -74,9 +88,21 @@ class WidgetRefreshJobService : JobService() {
                     jobFinished(params, true)
                     return@post
                 }
-                val reschedule = retry && hasWidgets
+                val debounced = WidgetRefreshScheduler.isDebouncedRefresh(jobId)
+                val reschedule = if (debounced) {
+                    WidgetRefreshScheduler.onDebouncedRefreshCompleted(this, jobId, hasWidgets)
+                } else {
+                    retry && hasWidgets
+                }
                 Log.d(TAG, "WidgetRefreshJobService: jobFinished job=$jobId reschedule=$reschedule")
                 jobFinished(params, reschedule)
+                if (debounced) {
+                    // JobService posts the finish acknowledgement to this looper. A request that
+                    // raced that handoff can use the released slot on the next loop turn.
+                    mainHandler.post {
+                        if (widgetCount() > 0) WidgetRefreshScheduler.scheduleRequestedRefresh(this)
+                    }
+                }
             }
         }
     }

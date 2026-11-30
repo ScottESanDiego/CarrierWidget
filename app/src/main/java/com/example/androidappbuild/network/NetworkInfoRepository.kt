@@ -1,7 +1,10 @@
 package com.example.androidappbuild.network
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -11,8 +14,6 @@ import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.provider.Settings
-import android.telephony.ServiceState
-import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -21,153 +22,111 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Reads active mobile provider name and connected Wi-Fi SSID/channel safely for widget updates.
  */
-class NetworkInfoRepository(private val context: Context) {
+class NetworkInfoRepository(
+    private val context: Context,
+    private val foregroundWifiLocation: Boolean = false,
+) {
+    private data class MobileSubscription(val id: Int, val manager: TelephonyManager)
 
     fun getNetworkSnapshotBlocking(timeoutMs: Long = 1000L): NetworkSnapshot {
-        val carrier = getCarrierIdentity()
-        val simCarrier = if (carrier.hasCellularService && !carrier.isAirplaneMode) {
-            getSimCarrierIdentity()
-        } else {
-            null
-        }
+        val airplaneMode = isAirplaneModeEnabled()
+        val hasRadio = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_RADIO_ACCESS)
+        val subscription = if (airplaneMode || !hasRadio) null else resolveMobileSubscription()
+        val carrier = readCarrierIdentity(airplaneMode, hasRadio, subscription)
         return NetworkSnapshot(
             carrier = carrier,
             wifi = getWifiStatusBlocking(timeoutMs),
-            simCarrier = simCarrier,
+            simCarrier = subscription?.takeIf {
+                carrier.registration != CellularRegistration.NOT_REGISTERED
+            }?.let(::readSimCarrier),
         )
     }
 
     fun getCarrierIdentity(): CarrierIdentity {
-        if (isAirplaneModeEnabled()) {
-            return CarrierIdentity.airplaneMode()
+        val airplaneMode = isAirplaneModeEnabled()
+        val hasRadio = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_RADIO_ACCESS)
+        val subscription = if (airplaneMode || !hasRadio) null else resolveMobileSubscription()
+        return readCarrierIdentity(airplaneMode, hasRadio, subscription)
+    }
+
+    private fun readCarrierIdentity(
+        airplaneMode: Boolean,
+        hasRadio: Boolean,
+        subscription: MobileSubscription?,
+    ): CarrierIdentity {
+        if (airplaneMode) return CarrierIdentity.airplaneMode()
+        if (!hasRadio) return CarrierIdentity.noService()
+        if (subscription == null) return CarrierIdentity.unknownService()
+
+        val packet = NetworkObservations.mobile.registrationFor(subscription.id)
+        if (packet.state == CellularRegistration.NOT_REGISTERED) return CarrierIdentity.noService()
+
+        val manager = subscription.manager
+        val operatorCode = CarrierIdentity.parseOperatorCode(packet.registeredPlmn)
+            ?: CarrierIdentity.parseOperatorCode(readTelephony { manager.networkOperator })
+        val rawNetworkName = readTelephony { manager.networkOperatorName }?.trim()?.takeIf(String::isNotEmpty)
+        val mccMnc = operatorCode?.let { "${it.first}${it.second}" }
+        val countryIso = if (mccMnc != null || rawNetworkName != null) {
+            readTelephony { manager.networkCountryIso }?.trim()?.takeIf(String::isNotEmpty)?.uppercase()
+        } else {
+            null
         }
-
-        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-            ?: return CarrierIdentity.noService()
-
-        val pinnedTm = resolvePinnedTelephonyManager(tm)
-
-        val serviceState = readServiceState(pinnedTm ?: tm)
-        if (serviceState != null && serviceState.state != ServiceState.STATE_IN_SERVICE) {
-            return CarrierIdentity.noService()
-        }
-
-        val managers = listOfNotNull(pinnedTm, tm)
-
-        val parsedMccMnc = managers
-            .asSequence()
-            .flatMap { manager ->
-                safeTelephonyList { listOf(manager.networkOperator) }
-            }
-            .mapNotNull { CarrierIdentity.parseOperatorCode(it) }
-            .firstOrNull()
-
-        val mccMnc = parsedMccMnc?.let { "${it.first}${it.second}" }
-
-        val rawNetworkName = firstNonEmpty(managers) { manager ->
-            listOf(manager.networkOperatorName)
-        }
-
-        val countryIso = firstNonEmpty(managers) { manager ->
-            listOf(manager.networkCountryIso)
-        }?.uppercase()
-
         val displayName = CarrierDirectory.nameFor(context, mccMnc, countryIso) ?: rawNetworkName
-        if (displayName.isNullOrBlank()) {
-            return CarrierIdentity.noService()
-        }
-
-        val isRoaming = try {
-            pinnedTm?.isNetworkRoaming ?: tm.isNetworkRoaming
-        } catch (_: SecurityException) {
-            false
-        }
-
-        return CarrierIdentity(
-            displayName = displayName,
-            mcc = parsedMccMnc?.first,
-            mnc = parsedMccMnc?.second,
-            isRoaming = isRoaming,
-            countryIso = countryIso,
-            hasCellularService = true,
-            isAirplaneMode = false,
-            mobileNetworkType = readMobileNetworkType(pinnedTm ?: tm),
-        )
-    }
-
-    fun getSimCarrierIdentity(): CarrierIdentity? {
-        if (isAirplaneModeEnabled()) {
-            return null
-        }
-
-        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-            ?: return null
-
-        val pinnedTm = resolvePinnedTelephonyManager(tm)
-        val managers = listOfNotNull(pinnedTm, tm)
-
-        val simName = firstNonEmpty(managers) { manager ->
-            listOf(manager.simOperatorName)
-        }
-
-        val simMccMnc = managers
-            .asSequence()
-            .flatMap { manager ->
-                safeTelephonyList { listOf(manager.simOperator) }
-            }
-            .mapNotNull { CarrierIdentity.parseOperatorCode(it) }
-            .firstOrNull()
-
-        val simCountryIso = firstNonEmpty(managers) { manager ->
-            listOf(manager.simCountryIso)
-        }?.uppercase()
-
-        val resolvedSimName = simName ?: CarrierDirectory.nameFor(
-            context,
-            simMccMnc?.let { "${it.first}${it.second}" },
-            simCountryIso,
-        )
-        if (resolvedSimName.isNullOrBlank()) {
-            return null
-        }
-
-        return CarrierIdentity(
-            displayName = resolvedSimName,
-            mcc = simMccMnc?.first,
-            mnc = simMccMnc?.second,
-            isRoaming = false,
-            countryIso = simCountryIso,
-            hasCellularService = true,
-            isAirplaneMode = false,
-        )
-    }
-
-    fun getCarrierName(): String = getCarrierIdentity().displayLabel(context)
-
-    private fun readMobileNetworkType(manager: TelephonyManager): String? =
-        try {
+        val networkType = try {
             mobileNetworkTypeLabel(manager.dataNetworkType)
         } catch (_: SecurityException) {
             null
         } catch (_: UnsupportedOperationException) {
             null
-        }
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: packet.networkType?.let(::mobileNetworkTypeLabel)
 
-    private fun resolvePinnedTelephonyManager(tm: TelephonyManager): TelephonyManager? =
-        try {
-            val dataSubId = SubscriptionManager.getDefaultDataSubscriptionId()
-            if (dataSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-                tm.createForSubscriptionId(dataSubId)
-            } else {
-                null
-            }
-        } catch (_: SecurityException) {
-            // Fall back to base TelephonyManager if subscription lookup is restricted.
-            null
-        } catch (_: UnsupportedOperationException) {
-            // Device without telephony hardware.
-            null
-        }
+        return CarrierIdentity(
+            displayName = displayName.orEmpty(),
+            mcc = operatorCode?.first,
+            mnc = operatorCode?.second,
+            isRoaming = readTelephony { manager.isNetworkRoaming } ?: false,
+            countryIso = countryIso,
+            hasCellularService = packet.state == CellularRegistration.REGISTERED,
+            mobileNetworkType = networkType,
+            registration = packet.state,
+        )
+    }
+
+    fun getSimCarrierIdentity(): CarrierIdentity? =
+        if (isAirplaneModeEnabled()) null else resolveMobileSubscription()?.let(::readSimCarrier)
+
+    private fun readSimCarrier(subscription: MobileSubscription): CarrierIdentity? {
+        val manager = subscription.manager
+        val simName = readTelephony { manager.simOperatorName }?.trim()?.takeIf(String::isNotEmpty)
+        val operatorCode = CarrierIdentity.parseOperatorCode(readTelephony { manager.simOperator })
+        if (simName == null && operatorCode == null) return null
+
+        val simCountryIso = readTelephony { manager.simCountryIso }
+            ?.trim()?.takeIf(String::isNotEmpty)?.uppercase()
+        val resolvedSimName = simName ?: CarrierDirectory.nameFor(
+            context,
+            operatorCode?.let { "${it.first}${it.second}" },
+            simCountryIso,
+        ) ?: return null
+
+        return CarrierIdentity(
+            displayName = resolvedSimName,
+            mcc = operatorCode?.first,
+            mnc = operatorCode?.second,
+            countryIso = simCountryIso,
+        )
+    }
+
+    fun getCarrierName(): String = getCarrierIdentity().displayLabel(context)
+
+    private fun resolveMobileSubscription(): MobileSubscription? {
+        val id = selectedDataSubscriptionId() ?: return null
+        val manager = context.getSystemService(TelephonyManager::class.java) ?: return null
+        val selectedManager = readTelephony { manager.createForSubscriptionId(id) } ?: return null
+        return MobileSubscription(id, selectedManager)
+    }
 
     private fun isAirplaneModeEnabled(): Boolean =
         try {
@@ -181,32 +140,6 @@ class NetworkInfoRepository(private val context: Context) {
         }
 
     @SuppressLint("MissingPermission")
-    private fun readServiceState(manager: TelephonyManager): ServiceState? =
-        try {
-            manager.serviceState
-        } catch (_: SecurityException) {
-            null
-        } catch (_: UnsupportedOperationException) {
-            null
-        }
-
-    private fun safeTelephonyList(block: () -> List<String?>): Sequence<String?> =
-        try {
-            block().asSequence()
-        } catch (_: SecurityException) {
-            emptySequence()
-        }
-
-    private fun firstNonEmpty(
-        managers: List<TelephonyManager>,
-        selector: (TelephonyManager) -> List<String?>,
-    ): String? = managers
-        .asSequence()
-        .flatMap { manager -> safeTelephonyList { selector(manager) } }
-        .mapNotNull { it?.trim() }
-        .firstOrNull { it.isNotEmpty() }
-
-    @SuppressLint("MissingPermission")
     fun getWifiStatusBlocking(timeoutMs: Long = 1000L): WifiStatus {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return WifiStatus(connected = false)
@@ -216,15 +149,28 @@ class NetworkInfoRepository(private val context: Context) {
             return WifiStatus(connected = false)
         }
 
-        // A VPN can report the Wi-Fi transport of its underlying connection. Its Network
-        // will not be delivered by the physical Wi-Fi callback.
-        val wifiNetwork = network.takeUnless {
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        }
-        return resolveConnectedWifiStatus(
-            activeInfo = capabilities.transportInfo as? WifiInfo,
-            locationInfo = { fetchWifiInfoWithLocationFlag(cm, wifiNetwork, timeoutMs) },
+        // The VPN Network is not delivered by a physical Wi-Fi callback. If more than one
+        // Wi-Fi is available, the public APIs do not identify the VPN's underlying Wi-Fi.
+        val usingVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        val wifiNetwork = if (usingVpn) NetworkObservations.onlyWifiNetwork() else network
+        if (wifiNetwork == null) return WifiStatus(connected = true)
+
+        val canReadLocation = canReadWifiLocation()
+        val observedInfo = if (canReadLocation) NetworkObservations.wifiInfo(wifiNetwork) else null
+        val wifi = resolveConnectedWifiStatus(
+            activeInfo = observedInfo ?: capabilities.transportInfo as? WifiInfo,
+            locationInfo = {
+                if (!canReadLocation || timeoutMs <= 0) return@resolveConnectedWifiStatus null
+                val claim = NetworkObservations.claimWifiLocationProbe(wifiNetwork)
+                    ?: return@resolveConnectedWifiStatus NetworkObservations.wifiInfo(wifiNetwork)
+                fetchWifiInfoWithLocationFlag(cm, wifiNetwork, timeoutMs)?.also {
+                    if (cm.activeNetwork == network) NetworkObservations.seedWifi(wifiNetwork, claim, it)
+                }
+            },
             legacyInfo = {
+                if (!canReadLocation || NetworkObservations.hasMultipleWifiNetworks()) {
+                    return@resolveConnectedWifiStatus null
+                }
                 try {
                     @Suppress("DEPRECATION")
                     (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
@@ -234,12 +180,32 @@ class NetworkInfoRepository(private val context: Context) {
                 }
             },
         )
+        val currentNetwork = cm.activeNetwork
+        if (currentNetwork != network) {
+            val stillOnWifi = currentNetwork?.let(cm::getNetworkCapabilities)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            return WifiStatus(connected = stillOnWifi)
+        }
+        if (usingVpn && NetworkObservations.onlyWifiNetwork() != wifiNetwork) return WifiStatus(connected = true)
+        return if (canReadLocation) wifi else wifi.copy(ssid = null)
+    }
+
+    private fun canReadWifiLocation(): Boolean {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        if (!foregroundWifiLocation &&
+            context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
     }
 
     @SuppressLint("MissingPermission")
     private fun fetchWifiInfoWithLocationFlag(
         cm: ConnectivityManager,
-        target: Network?,
+        target: Network,
         timeoutMs: Long,
     ): WifiInfo? {
         val resultRef = AtomicReference<WifiInfo?>(null)
@@ -250,7 +216,7 @@ class NetworkInfoRepository(private val context: Context) {
 
         val callback = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (target != null && network != target) return
+                if (network != target) return
                 val info = capabilities.transportInfo as? WifiInfo
                 if (info != null) {
                     resultRef.compareAndSet(null, info)

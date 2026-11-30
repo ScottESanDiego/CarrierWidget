@@ -34,37 +34,30 @@ ENV ANDROID_HOME=/opt/android-sdk
 ENV ANDROID_SDK_ROOT=/opt/android-sdk
 ENV PATH="${ANDROID_HOME}/emulator:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}"
 
-ARG CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
-
-RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" && \
-    curl -fsSL "${CMDLINE_TOOLS_URL}" -o /tmp/cmdline-tools.zip && \
-    unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools" && \
-    mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" && \
-    rm -f /tmp/cmdline-tools.zip
+ARG CMDLINE_TOOLS_URL
+ARG CMDLINE_TOOLS_SHA256
+COPY install-sdk-command-line-tools.sh /tmp/install-sdk-command-line-tools.sh
+RUN sh /tmp/install-sdk-command-line-tools.sh && rm /tmp/install-sdk-command-line-tools.sh
 
 RUN bash -lc 'set -euo pipefail; \
-    yes | sdkmanager --licenses >/dev/null || true; \
-    SDK_LIST=$(sdkmanager --list 2>/dev/null || true); \
+    SDK_LIST=$(android sdk list --all "system-images/android-37*/google_apis*/x86_64"); \
     SELECTED_IMG=""; \
     for candidate in \
-        "system-images;android-37.2;google_apis_ps16k;x86_64" \
-        "system-images;android-37.0;google_apis_ps16k;x86_64" \
-        "system-images;android-37.0;google_apis;x86_64" \
-        "system-images;android-36;google_apis_ps16k;x86_64" \
-        "system-images;android-36;google_apis;x86_64"; do \
+        "system-images/android-37.2/google_apis_ps16k/x86_64" \
+        "system-images/android-37.0/google_apis_ps16k/x86_64" \
+        "system-images/android-37.0/google_apis/x86_64"; do \
         if printf "%s\n" "$SDK_LIST" | grep -Fq "$candidate"; then \
             SELECTED_IMG="$candidate"; \
             break; \
         fi; \
     done; \
     if [ -z "$SELECTED_IMG" ]; then \
-        echo "No supported API 36/37 x86_64 system image found in sdkmanager --list" >&2; \
+        echo "No supported Android 17 x86_64 system image found" >&2; \
         exit 1; \
     fi; \
-    API_NUM=$(echo "$SELECTED_IMG" | sed -E "s/^system-images;android-([^;]+);.*/\1/"); \
-    echo "Installing platform-tools, emulator, platforms;android-${API_NUM}, and ${SELECTED_IMG}"; \
-    sdkmanager "platform-tools" "emulator" "platforms;android-${API_NUM}" "${SELECTED_IMG}"; \
-    echo "${SELECTED_IMG}" > "${ANDROID_HOME}/selected-system-image.txt"'
+    IFS=/ read -r _ platform _ _ <<< "$SELECTED_IMG"; \
+    android sdk install platform-tools emulator "platforms/$platform" "$SELECTED_IMG"; \
+    printf "%s\n" "${SELECTED_IMG//\//;}" > "${ANDROID_HOME}/selected-system-image.txt"'
 
 ARG USER_UID=1000
 ARG USER_GID=1000
